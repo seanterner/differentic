@@ -10,6 +10,10 @@ frontend/.gradle/
 *.local
 *.log
 
+# Local trace output
+/trace/
+/backend/trace/
+
 # IDE and OS
 .idea/
 .vscode/

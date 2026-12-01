@@ -18,13 +18,33 @@ dependencyManagement {
 
 dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+    // In-process DuckDB writes trace Parquet; it is not an application database and creates no DataSource.
+    implementation "org.duckdb:duckdb_jdbc:${rootProject.ext.duckdbJdbcVersion}"
 
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 
+springBoot {
+    // Supplies engine_version for trace events. Time is excluded so builds stay up to date.
+    buildInfo {
+        excludes = ['time']
+    }
+}
+
 tasks.named('test') {
     useJUnitPlatform()
+    systemProperty 'differentic.trace.dir', layout.buildDirectory.dir('test-trace').get().asFile.absolutePath
+}
+
+// On-demand trace compaction: ./gradlew :backend:compactTrace [-PtraceDir=trace] [-Pforce]
+tasks.register('compactTrace', JavaExec) {
+    group = 'differentic'
+    description = 'Compacts sealed raw trace segments to Parquet.'
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.arthenica.differentic.trace.TraceCompactionMain'
+    workingDir = projectDir
+    args = [project.findProperty('traceDir') ?: 'trace'] + (project.hasProperty('force') ? ['--force'] : [])
 }
 
 // Package the React build as static resources so one jar serves the UI and the API.
