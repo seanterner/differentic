@@ -24,6 +24,8 @@ dependencies {
     implementation "org.commonmark:commonmark:${rootProject.ext.commonmarkVersion}"
     implementation 'com.github.ben-manes.caffeine:caffeine'
     implementation "org.springdoc:springdoc-openapi-starter-webmvc-api:${rootProject.ext.springdocVersion}"
+    // Section matching: heading similarity through LevenshteinDistance.
+    implementation "org.apache.commons:commons-text:${rootProject.ext.commonsTextVersion}"
 
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
