@@ -1,0 +1,14 @@
+:root {
+  font-family: system-ui, 'Segoe UI', Roboto, sans-serif;
+  color-scheme: light dark;
+}
+
+body {
+  margin: 0;
+}
+
+.app {
+  max-width: 1126px;
+  margin: 0 auto;
+  padding: 0 16px;
+}

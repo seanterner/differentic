@@ -1,0 +1,32 @@
+import com.github.gradle.node.npm.task.NpmTask
+
+plugins {
+    id 'base'
+    id 'com.github.node-gradle.node'
+}
+
+node {
+    download = true
+    version = rootProject.ext.nodeVersion
+    npmInstallCommand = 'ci'
+}
+
+def npmBuild = tasks.register('npmBuild', NpmTask) {
+    description = 'Builds the React application into dist/.'
+    group = 'build'
+    dependsOn tasks.named('npmInstall')
+    args = ['run', 'build']
+    inputs.files('package.json', 'package-lock.json', 'index.html', 'vite.config.ts',
+            'tsconfig.json', 'tsconfig.app.json', 'tsconfig.node.json')
+    inputs.dir('src')
+    inputs.dir('public')
+    outputs.dir('dist')
+}
+
+tasks.named('assemble') {
+    dependsOn npmBuild
+}
+
+tasks.named('clean', Delete) {
+    delete 'dist'
+}

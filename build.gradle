@@ -1,0 +1,26 @@
+plugins {
+    id 'org.springframework.boot' version '4.2.0' apply false
+    id 'io.spring.dependency-management' version '1.1.7' apply false
+    id 'com.github.node-gradle.node' version '7.1.0' apply false
+}
+
+ext {
+    springBootVersion = '4.2.0'
+    nodeVersion = '26.14.0'
+
+    // Pinned for later phases; add the dependency in the module that first needs it.
+    commonsTextVersion = '1.15.0'
+    jgitVersion = '7.8.1.202611041320-r'
+    springdocVersion = '3.2.1'
+}
+
+allprojects {
+    group = 'com.arthenica.differentic'
+    version = '0.1.0-SNAPSHOT'
+}
+
+subprojects {
+    repositories {
+        mavenCentral()
+    }
+}

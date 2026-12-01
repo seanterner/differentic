@@ -1,0 +1,44 @@
+plugins {
+    id 'java'
+    id 'org.springframework.boot'
+    id 'io.spring.dependency-management'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+dependencyManagement {
+    imports {
+        mavenBom "org.springframework.boot:spring-boot-dependencies:${rootProject.ext.springBootVersion}"
+    }
+}
+
+dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter-webmvc'
+
+    testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test') {
+    useJUnitPlatform()
+}
+
+// Package the React build as static resources so one jar serves the UI and the API.
+tasks.named('processResources', ProcessResources) {
+    dependsOn ':frontend:npmBuild'
+    from(rootProject.layout.projectDirectory.dir('frontend/dist')) {
+        into 'static'
+    }
+}
+
+tasks.named('bootJar') {
+    archiveFileName = "differentic-${project.version}.jar"
+}
+
+tasks.named('jar') {
+    enabled = false
+}

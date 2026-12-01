@@ -1,0 +1,4 @@
+rootProject.name = 'differentic'
+
+include 'backend'
+include 'frontend'
