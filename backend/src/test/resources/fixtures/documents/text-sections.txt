@@ -1,0 +1,13 @@
+Preamble line one
+preamble line two
+
+# Introduction
+Intro paragraph.
+ # indented hash is text
+
+  Indented paragraph keeps   its spacing.
+##1.2 Scope
+Scope text.
+#
+Body under empty heading.
+### Final

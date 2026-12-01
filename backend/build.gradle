@@ -20,8 +20,13 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-webmvc'
     // In-process DuckDB writes trace Parquet; it is not an application database and creates no DataSource.
     implementation "org.duckdb:duckdb_jdbc:${rootProject.ext.duckdbJdbcVersion}"
+    // Upload parsing and the session-scoped parsed-document cache (Caffeine version from the Boot BOM).
+    implementation "org.commonmark:commonmark:${rootProject.ext.commonmarkVersion}"
+    implementation 'com.github.ben-manes.caffeine:caffeine'
+    implementation "org.springdoc:springdoc-openapi-starter-webmvc-api:${rootProject.ext.springdocVersion}"
 
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

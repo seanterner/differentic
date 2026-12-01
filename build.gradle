@@ -13,6 +13,7 @@ ext {
     jgitVersion = '7.8.1.202611041320-r'
     springdocVersion = '3.2.1'
     duckdbJdbcVersion = '2.0.0.1'
+    commonmarkVersion = '0.33.0'
 }
 
 allprojects {
