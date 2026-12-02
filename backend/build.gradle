@@ -26,6 +26,8 @@ dependencies {
     implementation "org.springdoc:springdoc-openapi-starter-webmvc-api:${rootProject.ext.springdocVersion}"
     // Section matching: heading similarity through LevenshteinDistance.
     implementation "org.apache.commons:commons-text:${rootProject.ext.commonsTextVersion}"
+    // Word diff: Myers (default word algorithm) and Histogram (paragraph alignment fallback).
+    implementation "org.eclipse.jgit:org.eclipse.jgit:${rootProject.ext.jgitVersion}"
 
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
     testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'

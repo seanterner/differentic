@@ -13,6 +13,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.arthenica.differentic.compare.DocumentComparisonService;
 import com.arthenica.differentic.document.DocumentFormat;
 import com.arthenica.differentic.document.DocumentParagraph;
 import com.arthenica.differentic.document.DocumentSection;
@@ -46,6 +47,9 @@ class DocumentComparisonControllerTest {
 
     @MockitoBean
     private DocumentUploadService uploads;
+
+    @MockitoBean
+    private DocumentComparisonService comparisons;
 
     @Test
     void bindsTheFilePartAndReturnsTheUploadResponse() throws Exception {

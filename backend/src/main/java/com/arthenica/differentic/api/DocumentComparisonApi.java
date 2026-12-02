@@ -6,11 +6,13 @@ import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpSession;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.multipart.MultipartFile;
 import org.springframework.web.multipart.MultipartRequest;
@@ -40,4 +42,27 @@ public interface DocumentComparisonApi {
                     MultipartFile file,
             @Parameter(hidden = true) MultipartRequest multipartRequest,
             @Parameter(hidden = true) HttpSession session);
+
+    @Operation(
+            summary = "Compare two uploads",
+            description = "Compares two file IDs uploaded in the same browser session and returns one unified"
+                    + " document. The request never creates a session. Failures are RFC 9457 problems with a"
+                    + " `code`. On FILE_UNAVAILABLE, `unavailable` names the request fields to re-upload; unknown,"
+                    + " expired, and other-session IDs are reported identically.")
+    @ApiResponse(
+            responseCode = "200",
+            description = "The unified comparison.",
+            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = CompareResponse.class)))
+    @ApiResponse(responseCode = "400", description = "INVALID_REQUEST or UNSUPPORTED_ALGORITHM.", content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "404", description = "FILE_UNAVAILABLE, with `unavailable`.", content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "415", description = "NOT_JSON.", content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ApiProblem.class)))
+    @ApiResponse(responseCode = "500", description = "COMPARISON_FAILED, with `comparisonId`.", content = @Content(mediaType = MediaType.APPLICATION_PROBLEM_JSON_VALUE, schema = @Schema(implementation = ApiProblem.class)))
+    @PostMapping(path = "/compare", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    ResponseEntity<CompareResponse> compare(
+            @io.swagger.v3.oas.annotations.parameters.RequestBody(
+                            required = true,
+                            content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE, schema = @Schema(implementation = CompareRequest.class)))
+                    @RequestBody
+                    CompareRequest request,
+            @Parameter(hidden = true) HttpServletRequest httpRequest);
 }
