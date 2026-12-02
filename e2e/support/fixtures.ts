@@ -59,10 +59,37 @@ export class Workspace {
    * state, which also covers any automatic recovery uploads and retry.
    */
   async compare(): Promise<void> {
+    await this.comparing(() => this.compareButton().click())
+  }
+
+  compareButton() {
+    return this.page.getByRole('button', { name: 'Compare', exact: true })
+  }
+
+  /**
+   * Runs an action that starts a comparison (a settings change, say), waits for the first /compare
+   * response, then for the workspace to leave its busy state.
+   */
+  async comparing(action: () => Promise<void>): Promise<void> {
     const responded = this.page.waitForResponse((response) => new URL(response.url()).pathname === '/compare')
-    await this.page.getByRole('button', { name: 'Compare', exact: true }).click()
+    await action()
     await responded
-    await expect(this.page.locator('.file-row button.btn-primary')).toHaveText('Compare')
+    await this.idle()
+  }
+
+  /** Waits until no comparison or recovery is in progress. */
+  async idle(): Promise<void> {
+    // Recovery can span a server restart in some tests, so allow for a full startup.
+    await expect(this.page.locator('.file-row button.btn-primary')).toHaveText('Compare', { timeout: 60_000 })
+  }
+
+  /** The comparison ID of the result on screen, or null when none is shown. */
+  shownComparisonId(): Promise<string | null> {
+    return this.page.locator('.result').getAttribute('data-comparison-id')
+  }
+
+  errorBanner() {
+    return this.page.getByRole('alert')
   }
 
   summary() {
@@ -74,9 +101,11 @@ export class Workspace {
   }
 }
 
-export const test = base.extend<{ server: ServerHandle; api: ApiRecorder; workspace: Workspace }>({
-  server: async ({}, use) => {
-    const server = await startServer()
+export const test = base.extend<{ serverArgs: string[]; server: ServerHandle; api: ApiRecorder; workspace: Workspace }>({
+  /** Extra Spring Boot arguments for the packaged server, set with `test.use({ serverArgs })`. */
+  serverArgs: [[], { option: true }],
+  server: async ({ serverArgs }, use) => {
+    const server = await startServer({ args: serverArgs })
     try {
       await use(server)
     } finally {

@@ -168,7 +168,7 @@ function App() {
         </div>
       )}
 
-      <div className={`result${busy && result ? ' result-busy' : ''}`}>
+      <div className={`result${busy && result ? ' result-busy' : ''}`} data-comparison-id={result?.comparisonId}>
         {result ? (
           <DiffView sections={result.sections} options={{ changesOnly, showIgnored }} expanded={expandedKeys} onExpand={expand} />
         ) : (

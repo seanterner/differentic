@@ -15,6 +15,7 @@ npm run typecheck
 ## Extending
 
 - `support/server.ts` starts the jar as a child process with its own trace directory. `restart()` stops it and starts a new process on the same port and trace directory, so an open page keeps its origin, selections, and stale cookie.
-- `support/network.ts` records every request to the server origin with its JSON body, outgoing `Cookie`, status, response body, and `Set-Cookie`.
+- `support/network.ts` records every request to the server origin with its JSON body, outgoing `Cookie`, status, response body, and `Set-Cookie`, plus sequence numbers that order request dispatches against responses. `sessionId()` reads `JSESSIONID` from either header.
+- Set `test.use({ serverArgs: [...] })` to pass Spring Boot arguments, such as a short `--differentic.upload.cache.idle-timeout` for live-session expiry (see `tests/expiry-recovery.spec.ts`).
 - `support/fixtures.ts` provides the `server`, `api`, and `workspace` fixtures. `Workspace` drives the real controls: file inputs, Ignore toggles, the algorithm, Compare, and Changes only.
 - Upload fixtures are shared with the backend tests in `backend/src/test/resources/fixtures/documents`.

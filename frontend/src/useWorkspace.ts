@@ -55,6 +55,10 @@ export function useWorkspace() {
     original: null,
     revised: null,
   })
+  // Uploads are dispatched one at a time: each starts only after the previous one has responded. When
+  // the browser holds no live session (first visit, or a stale cookie after a server restart), the
+  // first upload establishes the session and its cookie, so every later upload joins that session.
+  const uploadQueue = useRef<Promise<unknown>>(Promise.resolve())
   // Each user action gets a run number; only the latest run may update the screen.
   const runCounter = useRef(0)
 
@@ -75,7 +79,12 @@ export function useWorkspace() {
       const existing = inflight.current[side]
       if (existing && existing.file === file) return existing.promise
       updateSelection(side, file, { uploading: true, error: undefined, fileId: undefined })
-      const promise = uploadFile(file)
+      const promise = uploadQueue.current
+        .then(() => {
+          // Skip a queued upload for a file the user has since replaced on this side.
+          if (selectionsRef.current[side]?.file !== file) throw new Error('The selection changed.')
+          return uploadFile(file)
+        })
         .then(
           (response) => {
             updateSelection(side, file, {
@@ -96,9 +105,22 @@ export function useWorkspace() {
           if (inflight.current[side]?.promise === promise) inflight.current[side] = null
         })
       inflight.current[side] = { file, promise }
+      uploadQueue.current = promise.catch(() => undefined)
       return promise
     },
-    [updateSelection],
+    [selectionsRef, updateSelection],
+  )
+
+  /** Forgets an ID the server reported unavailable, unless the side already holds another one. */
+  const markUnavailable = useCallback(
+    (side: Side, staleId: string) => {
+      setSelections((prev) => {
+        const current = prev[side]
+        if (!current || current.fileId !== staleId) return prev
+        return { ...prev, [side]: { ...current, fileId: undefined } }
+      })
+    },
+    [setSelections],
   )
 
   /** The side's current ID, uploading only when it has none yet. */
@@ -137,13 +159,16 @@ export function useWorkspace() {
           response = await compare({ ...ids, algorithm: nextAlgorithm, ignore: nextIgnore })
         } catch (cause) {
           if (!(cause instanceof ApiError && cause.isFileUnavailable) || !current()) throw cause
-          // Expiry recovery: re-upload only the named selections, keep the other ID, retry once.
-          await Promise.all(
-            cause.unavailable.map(async (field) => {
-              ids[field] = await refreshId(FIELD_SIDE[field], ids[field])
-            }),
-          )
-          if (!current()) return
+          // Expiry recovery: re-upload only the named selections, keep the other ID, and retry once
+          // with the failed request's settings. Stale IDs are dropped first so an overlapping run
+          // waits for the replacements instead of sending them again.
+          const fields = (['oldFileId', 'newFileId'] as const).filter((field) => cause.unavailable.includes(field))
+          for (const field of fields) markUnavailable(FIELD_SIDE[field], ids[field])
+          // One side at a time, so a failed upload stops recovery before the next one is sent.
+          for (const field of fields) {
+            ids[field] = await refreshId(FIELD_SIDE[field], ids[field])
+            if (!current()) return
+          }
           response = await compare({ ...ids, algorithm: nextAlgorithm, ignore: nextIgnore })
         }
         if (!current()) return
@@ -160,7 +185,7 @@ export function useWorkspace() {
         if (current()) setBusy(false)
       }
     },
-    [ensureId, refreshId, selectionsRef, setResult],
+    [ensureId, markUnavailable, refreshId, selectionsRef, setResult],
   )
 
   const selectFile = useCallback(

@@ -12,6 +12,15 @@ export interface ApiCall {
   status: number | undefined
   responseBody: unknown
   setCookie: string | undefined
+  /** Position of the request's dispatch in the page's ordered stream of request and response events. */
+  sentSeq: number
+  /** Position of its response headers in the same stream; undefined when no response arrived. */
+  respondedSeq: number | undefined
+}
+
+/** The `JSESSIONID` carried by a `Cookie` or `Set-Cookie` header, if any. */
+export function sessionId(header: string | undefined): string | undefined {
+  return header?.match(/(?:^|[;,\s])JSESSIONID=([^;,\s]+)/)?.[1]
 }
 
 export interface ApiRecorder {
@@ -27,6 +36,12 @@ export function recordApi(page: Page, origin: string): ApiRecorder {
   const calls: ApiCall[] = []
   const pending = new Set<Promise<void>>()
   const base = new URL(origin)
+  // Request and response events arrive in browser order, so one counter orders dispatches and responses.
+  let seq = 0
+  const sent = new WeakMap<Request, number>()
+  const responded = new WeakMap<Request, number>()
+  page.on('request', (request) => sent.set(request, ++seq))
+  page.on('response', (response) => responded.set(response.request(), ++seq))
 
   const record = async (request: Request) => {
     const url = new URL(request.url())
@@ -52,6 +67,8 @@ export function recordApi(page: Page, origin: string): ApiRecorder {
       status: response?.status(),
       responseBody,
       setCookie: responseHeaders['set-cookie'],
+      sentSeq: sent.get(request) ?? 0,
+      respondedSeq: responded.get(request),
     })
   }
 
