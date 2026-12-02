@@ -61,7 +61,7 @@ function expectSequential(first: ApiCall, second: ApiCall): void {
 async function loadNonDefaultResult(workspace: Workspace, api: ApiRecorder): Promise<CompareResult> {
   await workspace.select('original', ORIGINAL)
   await workspace.select('revised', REVISED)
-  await workspace.setAlgorithm('LCS')
+  await workspace.setAlgorithm('Longest Sequence')
   await workspace.setIgnore('Case', true)
   await workspace.setIgnore('Heading & list numbering', true)
   await workspace.compare()
@@ -149,7 +149,7 @@ test.describe('after a real server restart', () => {
     await quiet(page, api)
     const calls = api.calls.slice(mark)
     expect(calls.map((call) => [call.path, call.status])).toEqual([['/compare', 404], ['/upload', undefined]])
-    await expect(workspace.fileStatus('original')).toHaveText('The server could not be reached.')
+    await expect(workspace.fileStatus('original')).toHaveText(' / The server could not be reached.')
     await expect(workspace.errorBanner()).toHaveCount(0)
 
     // A new action after the server returns uploads both selections into one session and compares.
@@ -244,7 +244,7 @@ test.describe('in a live session', () => {
     await workspace.select('revised', REVISED)
     await page.waitForTimeout(IDLE_TIMEOUT_MS * 0.6)
     await workspace.select('original', ORIGINAL)
-    await workspace.setAlgorithm('LCS')
+    await workspace.setAlgorithm('Longest Sequence')
     await workspace.setIgnore('Punctuation', true)
     await page.waitForTimeout(IDLE_TIMEOUT_MS * 0.6)
     await api.settled()
@@ -282,7 +282,7 @@ test.describe('in a live session', () => {
 
     // A settings change with both IDs valid posts the existing IDs and uploads nothing.
     let mark = api.calls.length
-    await workspace.comparing(() => workspace.setAlgorithm('LCS'))
+    await workspace.comparing(() => workspace.setAlgorithm('Longest Sequence'))
     await quiet(page, api)
     let calls = api.calls.slice(mark)
     expect(calls.map((call) => [call.path, call.status])).toEqual([['/compare', 200]])
@@ -313,7 +313,7 @@ test.describe('in a live session', () => {
 
     // The replacements are retained: the next settings change reuses them without uploading.
     mark = api.calls.length
-    await workspace.comparing(() => workspace.setAlgorithm('Myers'))
+    await workspace.comparing(() => workspace.setAlgorithm('Shortest Sequence'))
     await quiet(page, api)
     calls = api.calls.slice(mark)
     expect(calls.map((call) => [call.path, call.status])).toEqual([['/compare', 200]])

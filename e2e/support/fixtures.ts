@@ -34,7 +34,7 @@ export class Workspace {
     await this.setToggle(label, on)
   }
 
-  async setAlgorithm(label: 'Myers' | 'LCS'): Promise<void> {
+  async setAlgorithm(label: 'Shortest Sequence' | 'Longest Sequence'): Promise<void> {
     await this.page.locator('label.segment', { hasText: label }).click()
     await expect(this.page.getByRole('radio', { name: label, exact: true })).toBeChecked()
   }

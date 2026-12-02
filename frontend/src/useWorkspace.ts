@@ -46,7 +46,7 @@ export function useWorkspace() {
   const [selections, selectionsRef, setSelections] = useLatest<Selections>({ original: null, revised: null })
   const [algorithm, algorithmRef, setAlgorithmState] = useLatest<Algorithm>('MYERS')
   const [ignore, ignoreRef, setIgnoreState] = useLatest<IgnoreOptions>(DEFAULT_IGNORE)
-  const [result, resultRef, setResult] = useLatest<CompareResponse | null>(null)
+  const [result, setResult] = useState<CompareResponse | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -61,6 +61,7 @@ export function useWorkspace() {
   const uploadQueue = useRef<Promise<unknown>>(Promise.resolve())
   // Each user action gets a run number; only the latest run may update the screen.
   const runCounter = useRef(0)
+  const comparisonStarted = useRef(false)
 
   const updateSelection = useCallback(
     (side: Side, file: File, patch: Partial<Selection>) => {
@@ -149,10 +150,12 @@ export function useWorkspace() {
     async (nextAlgorithm: Algorithm, nextIgnore: IgnoreOptions) => {
       const run = ++runCounter.current
       const current = () => run === runCounter.current
+      comparisonStarted.current = true
       setBusy(true)
       setError(null)
       try {
         const [oldFileId, newFileId] = await Promise.all([ensureId('original'), ensureId('revised')])
+        if (!current()) return
         const ids: Record<UnavailableField, string> = { oldFileId, newFileId }
         let response: CompareResponse
         try {
@@ -191,6 +194,7 @@ export function useWorkspace() {
   const selectFile = useCallback(
     (side: Side, file: File) => {
       runCounter.current++ // A new selection invalidates any comparison in flight.
+      comparisonStarted.current = false
       setBusy(false)
       setError(null)
       setResult(null)
@@ -207,23 +211,23 @@ export function useWorkspace() {
     [algorithmRef, ignoreRef, runCompare],
   )
 
-  // After a successful comparison, settings changes rerun /compare with the existing IDs.
+  // Once Compare has been clicked for these files, setting changes supersede the current run.
   const setAlgorithm = useCallback(
     (next: Algorithm) => {
       if (next === algorithmRef.current) return
       setAlgorithmState(next)
-      if (resultRef.current) void runCompare(next, ignoreRef.current)
+      if (comparisonStarted.current) void runCompare(next, ignoreRef.current)
     },
-    [algorithmRef, ignoreRef, resultRef, runCompare, setAlgorithmState],
+    [algorithmRef, ignoreRef, runCompare, setAlgorithmState],
   )
 
   const setIgnore = useCallback(
     (key: keyof IgnoreOptions, value: boolean) => {
       const next = { ...ignoreRef.current, [key]: value }
       setIgnoreState(next)
-      if (resultRef.current) void runCompare(algorithmRef.current, next)
+      if (comparisonStarted.current) void runCompare(algorithmRef.current, next)
     },
-    [algorithmRef, ignoreRef, resultRef, runCompare, setIgnoreState],
+    [algorithmRef, ignoreRef, runCompare, setIgnoreState],
   )
 
   const ready = selections.original !== null && selections.revised !== null
