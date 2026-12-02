@@ -1,26 +1,19 @@
 package com.arthenica.differentic.matching;
 
+import com.arthenica.differentic.text.OrderedMarkers;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.regex.Pattern;
 
 /**
  * Matching-specific normalisation of headings and body text. It is independent of the diff Ignore
  * settings: case is always folded, while meaningful punctuation and numbers ({@code c++}, {@code 5%},
  * {@code 4.2}) are always kept. One tokeniser serves word Jaccard, TF-IDF, and word trigrams.
+ * Heading numbers and ordered list markers follow the shared {@link OrderedMarkers} grammar.
  */
 public final class MatchingText {
-
-    /** Leading quote markers, then one list marker and an optional task box, at the start of a line. */
-    private static final Pattern LIST_MARKER = Pattern.compile(
-            "^\\s*(?:>\\s*)*(?:(?:[-*+\\u2022]|\\d{1,3}[.)]|[a-z][.)]|\\([a-z0-9]{1,3}\\)|[ivxlcdm]{1,6}[.)])\\s+(?:\\[[ x]]\\s+)?)?");
-
-    /** One recognised leading section number, stripped only when more text follows it. */
-    private static final Pattern HEADING_NUMBER = Pattern.compile(
-            "^(?:\\d{1,3}(?:\\.\\d{1,3})*\\.?|\\d{1,3}\\)|\\(?[a-z]\\)|[a-z]\\.|[ivxlcdm]{1,6}[.)])\\s+(?=\\S)");
 
     private MatchingText() {}
 
@@ -33,9 +26,10 @@ public final class MatchingText {
         if (heading == null) {
             return null;
         }
-        String prepared = HEADING_NUMBER.matcher(prepare(heading).strip()).replaceFirst("");
+        String prepared = prepare(heading).strip();
+        int marker = OrderedMarkers.headingNumberEnd(prepared, 0);
         List<String> tokens = new ArrayList<>();
-        scan(prepared, tokens);
+        scan(marker < 0 ? prepared : prepared.substring(skipSpace(prepared, marker)), tokens);
         return tokens.isEmpty() ? null : String.join(" ", tokens);
     }
 
@@ -43,9 +37,49 @@ public final class MatchingText {
     public static List<String> bodyTokens(String text) {
         List<String> tokens = new ArrayList<>();
         for (String line : prepare(text).split("\n", -1)) {
-            scan(LIST_MARKER.matcher(line).replaceFirst(""), tokens);
+            scan(line.substring(contentStart(line)), tokens);
         }
         return Collections.unmodifiableList(tokens);
+    }
+
+    /**
+     * Skips indentation and leading {@code >} quote markers, then one bullet or ordered list marker
+     * followed by whitespace and an optional task box ({@code [ ]} or {@code [x]}) followed by whitespace.
+     */
+    static int contentStart(String line) {
+        int i = skipSpace(line, 0);
+        while (i < line.length() && line.charAt(i) == '>') {
+            i = skipSpace(line, i + 1);
+        }
+        int marker = OrderedMarkers.listMarkerEnd(line, i);
+        if (marker < 0 && i + 1 < line.length() && isBullet(line.charAt(i)) && isSpace(line.charAt(i + 1))) {
+            marker = i + 1;
+        }
+        if (marker < 0) {
+            return i;
+        }
+        i = skipSpace(line, marker);
+        if (i + 3 < line.length() && line.charAt(i) == '[' && (line.charAt(i + 1) == ' ' || line.charAt(i + 1) == 'x')
+                && line.charAt(i + 2) == ']' && isSpace(line.charAt(i + 3))) {
+            i = skipSpace(line, i + 3);
+        }
+        return i;
+    }
+
+    private static boolean isBullet(char c) {
+        return c == '-' || c == '*' || c == '+' || c == '\u2022';
+    }
+
+    private static int skipSpace(String text, int from) {
+        int i = from;
+        while (i < text.length() && isSpace(text.charAt(i))) {
+            i++;
+        }
+        return i;
+    }
+
+    private static boolean isSpace(char c) {
+        return Character.isWhitespace(c) || OrderedMarkers.isMarkerSpace(c);
     }
 
     static String prepare(String text) {

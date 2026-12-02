@@ -302,6 +302,31 @@ class SectionMatcherTest {
     }
 
     @Test
+    void parenthesizedProseReachesEveryBodyScorer() {
+        String api = "(API) reference documentation lists stable details.";
+        String rfc = "(RFC) reference documentation lists stable details.";
+        List<String> apiTokens = MatchingText.bodyTokens(api);
+        List<String> rfcTokens = MatchingText.bodyTokens("> " + rfc);
+        assertThat(apiTokens).containsExactly("api", "reference", "documentation", "lists", "stable", "details");
+        assertThat(rfcTokens).first().isEqualTo("rfc");
+        assertThat(MatchingText.bodyTokens("  (iv) " + api.substring(6))).first().isEqualTo("iv");
+
+        // Word Jaccard, trigram Jaccard, and TF-IDF all see the distinguishing first term.
+        assertThat(Jaccard.similarity(Set.copyOf(apiTokens), Set.copyOf(rfcTokens))).isEqualTo(5.0 / 7.0);
+        assertThat(WordTrigram.of(apiTokens)).contains(new WordTrigram("api", "reference", "documentation"));
+        assertThat(WordTrigram.of(rfcTokens)).contains(new WordTrigram("rfc", "reference", "documentation"));
+        TfIdfCorpus corpus = new TfIdfCorpus(List.of(apiTokens, rfcTokens));
+        assertThat(corpus.vector(0)).containsKey("api").doesNotContainKey("rfc");
+        assertThat(corpus.vector(1)).containsKey("rfc").doesNotContainKey("api");
+        assertThat(corpus.cosine(0, 1)).isLessThan(1.0);
+
+        // The matcher's own evidence for the pair uses the same tokens.
+        MatchingOutcome outcome = matcher.match(doc(sec("Reference", api)), doc(sec("Reference", rfc)));
+        assertThat(candidate(outcome, 0, 0).tokenJaccard()).isEqualTo(5.0 / 7.0);
+        assertThat(decision(outcome, "s1").targetSectionId()).isEqualTo("s1");
+    }
+
+    @Test
     void ignoreSettingsCannotReachMatching() {
         // Matching evidence is computed only from parsed documents and matching settings. No public
         // entry point of the matching package accepts anything else, so the diff Ignore settings cannot

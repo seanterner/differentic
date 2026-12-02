@@ -1,0 +1,21 @@
+{
+  "name": "differentic-e2e",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Chromium regressions against the packaged Differentic jar.",
+  "engines": {
+    "node": ">=26"
+  },
+  "scripts": {
+    "jar": "cd .. && ./gradlew :backend:bootJar --quiet",
+    "test": "npm run jar && playwright test",
+    "test:only": "playwright test",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.63.0",
+    "@types/node": "26.6.11",
+    "typescript": "7.0.2"
+  }
+}

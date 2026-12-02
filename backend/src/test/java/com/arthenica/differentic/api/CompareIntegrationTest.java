@@ -341,6 +341,94 @@ class CompareIntegrationTest {
         assertThat(comparisonTraceRecords()).isEqualTo(tracedBefore);
     }
 
+    @Test
+    void parenthesizedProseStaysVisibleWithOnlyNumberingIgnored() throws Exception {
+        String oldId = upload(browser, "original.md", fixture("parenthesized-prose-original.md"));
+        String newId = upload(browser, "revised.md", fixture("parenthesized-prose-revised.md"));
+        for (String algorithm : List.of("MYERS", "LCS")) {
+            HttpResponse<String> response = compare(browser, request(oldId, newId, algorithm, NUMBERING_ONLY));
+            assertSettings(response, algorithm, false, false, false, true);
+            List<JsonNode> sections = list(JSON.readTree(response.body()).get("sections"));
+            assertThat(sections).as(algorithm).singleElement().satisfies(section -> {
+                assertThat(section.get("change").asString()).isEqualTo("MODIFIED");
+                assertThat(headingText(section)).isEqualTo("Reference");
+                assertThat(segments(section, "REMOVED")).containsExactly("API");
+                assertThat(segments(section, "ADDED")).containsExactly("RFC");
+                assertThat(String.join("", segments(section, "EQUAL")))
+                        .contains("(", ") reference documentation lists stable details.")
+                        .contains("Shared body text keeps both sections paired");
+                assertThat(suppressedCategories(section)).doesNotContain("NUMBERING");
+                JsonNode block = section.get("blocks").get(0);
+                assertThat(block.get("change").asString()).isEqualTo("MODIFIED");
+                assertThat(list(block.get("segments"))).noneMatch(seg -> seg.get("type").asString().equals("SUPPRESSED"));
+            });
+        }
+    }
+
+    @Test
+    void emptyHeadingLevelEditIsReportedAsAModification() throws Exception {
+        String original = fixture("heading-level-original.md");
+        String revised = fixture("heading-level-revised.md");
+        assertThat(original.lines().findFirst().orElseThrow()).isEqualTo("#");
+        assertThat(revised.lines().findFirst().orElseThrow()).isEqualTo("##");
+        String oldId = upload(browser, "original.md", original);
+        String newId = upload(browser, "revised.md", revised);
+        for (String algorithm : List.of("MYERS", "LCS")) {
+            HttpResponse<String> response = compare(browser, request(oldId, newId, algorithm, NUMBERING_ONLY));
+            assertSettings(response, algorithm, false, false, false, true);
+            List<JsonNode> sections = list(JSON.readTree(response.body()).get("sections"));
+            assertThat(sections).as(algorithm).singleElement().satisfies(section -> {
+                assertThat(section.get("originalLevel").asInt()).isEqualTo(1);
+                assertThat(section.get("revisedLevel").asInt()).isEqualTo(2);
+                assertThat(section.get("change").asString()).isEqualTo("MODIFIED");
+                JsonNode heading = section.get("heading");
+                assertThat(heading.get("kind").asString()).isEqualTo("HEADING");
+                assertThat(heading.get("change").asString()).isEqualTo("MODIFIED");
+                assertThat(heading.get("segments").isArray()).isTrue();
+                assertThat(heading.get("segments").size()).isZero();
+                assertThat(list(section.get("blocks"))).hasSize(3)
+                        .allSatisfy(block -> assertThat(block.get("change").asString()).isEqualTo("UNCHANGED"));
+                assertThat(segments(section, "REMOVED")).isEmpty();
+                assertThat(segments(section, "ADDED")).isEmpty();
+                assertThat(suppressedCategories(section)).isEmpty();
+                assertThat(segments(section, "EQUAL").getFirst()).startsWith("The heading above has a marker but no text.");
+            });
+        }
+
+        // Equal empty headings stay unchanged with no heading block.
+        HttpResponse<String> same = compare(browser, request(oldId, oldId, "MYERS", NUMBERING_ONLY));
+        JsonNode unchanged = JSON.readTree(same.body()).get("sections").get(0);
+        assertThat(unchanged.get("change").asString()).isEqualTo("UNCHANGED");
+        assertThat(unchanged.has("heading")).isFalse();
+    }
+
+    private static final String NUMBERING_ONLY =
+            ",\"ignore\":{\"whitespace\":false,\"case\":false,\"punctuation\":false,\"numbering\":true}";
+
+    private static String fixture(String name) throws IOException {
+        try (var in = CompareIntegrationTest.class.getResourceAsStream("/fixtures/documents/" + name)) {
+            assertThat(in).as(name).isNotNull();
+            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    /** Ignored categories of every suppressed segment in a section's heading and body. */
+    private static List<String> suppressedCategories(JsonNode section) {
+        List<String> categories = new ArrayList<>();
+        List<JsonNode> blocks = new ArrayList<>(list(section.get("blocks")));
+        if (section.has("heading")) {
+            blocks.add(section.get("heading"));
+        }
+        for (JsonNode block : blocks) {
+            for (JsonNode segment : block.get("segments")) {
+                if (segment.get("type").asString().equals("SUPPRESSED")) {
+                    segment.get("ignored").forEach(c -> categories.add(c.asString()));
+                }
+            }
+        }
+        return categories;
+    }
+
     private static void assertProblem(HttpResponse<String> response, int status, String code) {
         assertThat(response.statusCode()).isEqualTo(status);
         assertThat(response.headers().firstValue("Content-Type").orElseThrow()).startsWith("application/problem+json");

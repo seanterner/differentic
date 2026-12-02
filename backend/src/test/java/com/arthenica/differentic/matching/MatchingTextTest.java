@@ -28,7 +28,16 @@ class MatchingTextTest {
         "(a) Scope|scope",
         "IV. Scope|scope",
         "ix) Scope|scope",
+        "12. Scope|scope",
+        "1.2. Scope|scope",
         "2024 Budget|2024 budget",
+        "2024. Budget|2024 budget",
+        "0 Preface|0 preface",
+        "(12) Scope|12 scope",
+        "(iv) Scope|iv scope",
+        "(API) Scope|api scope",
+        "(a1) Scope|a1 scope",
+        "1.2Scope|1.2scope",
         "Section 4.2|section 4.2",
         "1.2|1.2",
         "C++ Support|c++ support",
@@ -70,11 +79,48 @@ class MatchingTextTest {
         "(c) item|item",
         "(12) item|item",
         "iv. item|item",
+        "iv) item|item",
+        "XII. item|item",
+        "(Z) item|item",
+        "(999) item|item",
         "> > - [x] item|item",
         "- [ ] item|item",
-        "   - nested item|nested item"
+        "1. [x] item|item",
+        "(a) [ ] item|item",
+        "- [y] item|y item",
+        "'   - nested item'|nested item",
+        "'  (a) indented item'|indented item",
+        "'\t3) tabbed item'|tabbed item",
+        "> (12) quoted item|quoted item",
+        ">iv. quoted item|quoted item",
+        "1.\u00A0item|item"
     })
     void skipsOneRecognisedListMarkerPerLine(String line, String tokens) {
+        assertThat(String.join(" ", MatchingText.bodyTokens(line))).isEqualTo(tokens);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+        "(API) reference|api reference",
+        "(RFC) reference|rfc reference",
+        "(iv) reference|iv reference",
+        "'  (API) reference'|api reference",
+        "> (RFC) reference|rfc reference",
+        "> > (iv) reference|iv reference",
+        "(a1) term|a1 term",
+        "(1a) term|1a term",
+        "(0) item|0 item",
+        "(1000) item|1000 item",
+        "0. item|0 item",
+        "2024. budget|2024 budget",
+        "1000) item|1000 item",
+        "ab. item|ab item",
+        "iiii. item|iiii item",
+        "(a)item|a item",
+        "3)item|3 item",
+        "-item|item"
+    })
+    void keepsParenthesizedProseAndUnrecognisedPrefixesAsContent(String line, String tokens) {
         assertThat(String.join(" ", MatchingText.bodyTokens(line))).isEqualTo(tokens);
     }
 
@@ -83,6 +129,8 @@ class MatchingTextTest {
         assertThat(MatchingText.bodyTokens("Choose option a) or b) here")).containsExactly(
                 "choose", "option", "a", "or", "b", "here");
         assertThat(MatchingText.bodyTokens("1. 2. two")).containsExactly("2", "two");
+        assertThat(MatchingText.bodyTokens("(a) first and (b) inner\n  (12) second iv. inner")).containsExactly(
+                "first", "and", "b", "inner", "second", "iv", "inner");
     }
 
     @Test

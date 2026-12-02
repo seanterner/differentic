@@ -19,3 +19,8 @@ frontend/.gradle/
 .vscode/
 *.iml
 .DS_Store
+
+# Browser regressions
+e2e/node_modules/
+e2e/test-results/
+e2e/playwright-report/

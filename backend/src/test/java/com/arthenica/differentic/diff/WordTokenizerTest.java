@@ -4,11 +4,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 class WordTokenizerTest {
 
     private static List<String> show(List<DiffToken> tokens) {
         return tokens.stream().map(t -> code(t.type()) + (t.afterNumbering() ? "*" : "") + ":" + t.text()).toList();
+    }
+
+    private static String join(List<DiffToken> tokens) {
+        StringBuilder joined = new StringBuilder();
+        tokens.forEach(t -> joined.append(t.text()));
+        return joined.toString();
     }
 
     private static String code(DiffToken.Type type) {
@@ -39,11 +47,125 @@ class WordTokenizerTest {
 
     @Test
     void listNumberingIsRecognisedAtLineStartsOnly() {
-        List<DiffToken> tokens = WordTokenizer.paragraph("1. Apples and 2. pears\n  b) Plums\n> (iv) Figs\n- Dates");
+        // (iv) is multi-letter parenthesized text, not an agreed marker; iv) is the Roman list form.
+        List<DiffToken> tokens = WordTokenizer.paragraph("1. Apples and 2. pears\n  b) Plums\n> (iv) Figs\n> iv) Limes\n- Dates");
         assertThat(tokens).filteredOn(t -> t.type() == DiffToken.Type.NUMBERING)
-                .extracting(DiffToken::text).containsExactly("1.", "b)", "(iv)");
+                .extracting(DiffToken::text).containsExactly("1.", "b)", "iv)");
         assertThat(tokens).filteredOn(DiffToken::afterNumbering).extracting(DiffToken::text).containsExactly(" ", " ", " ");
         assertThat(tokens.getFirst().text()).isEqualTo("1.");
+        assertThat(show(tokens)).containsSubsequence("y:>", "_: ", "p:(", "w:iv", "p:)", "_: ", "w:Figs");
+    }
+
+    /** Paragraph line starts: the recognised marker, or {@code -} when the line has no numbering token. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+        "(a) item|(a)",
+        "(Z) item|(Z)",
+        "(12) item|(12)",
+        "(999) item|(999)",
+        "3) item|3)",
+        "12. item|12.",
+        "a. item|a.",
+        "B) item|B)",
+        "iv. item|iv.",
+        "iv) item|iv)",
+        "XII. item|XII.",
+        "\"   (a) indented\"|(a)",
+        "\"\t3) tabbed\"|3)",
+        "> > (12) quoted|(12)",
+        ">iv. quoted|iv.",
+        "1.\u00A0item|1.",
+        "(API) reference|-",
+        "(RFC) reference|-",
+        "(iv) reference|-",
+        "> (API) reference|-",
+        "\"  (iv) reference\"|-",
+        "(a1) term|-",
+        "(1a) term|-",
+        "(0) item|-",
+        "(1000) item|-",
+        "0. item|-",
+        "2024. budget|-",
+        "1000) item|-",
+        "ab. item|-",
+        "iiii. item|-",
+        "(a)item|-",
+        "3)item|-",
+        "1.|-",
+        "- item|-",
+        "* item|-",
+        "- [x] item|-",
+        "- 1. item|-",
+        "see (a) and iv. here|-"
+    })
+    void orderedListMarkersFollowTheAgreedGrammar(String text, String marker) {
+        List<DiffToken> tokens = WordTokenizer.paragraph(text);
+        List<String> numbering = tokens.stream().filter(t -> t.type() == DiffToken.Type.NUMBERING).map(DiffToken::text).toList();
+        if (marker.equals("-")) {
+            assertThat(numbering).as(text).isEmpty();
+            assertThat(tokens).noneMatch(DiffToken::afterNumbering);
+        } else {
+            assertThat(numbering).as(text).containsExactly(marker);
+            assertThat(tokens).filteredOn(DiffToken::afterNumbering).singleElement()
+                    .satisfies(t -> assertThat(t.text()).matches("[ \\t\u00A0]+"));
+        }
+        assertThat(join(tokens)).isEqualTo(text);
+    }
+
+    @Test
+    void parenthesizedProseStaysOrdinaryDiffText() {
+        assertThat(show(WordTokenizer.paragraph("(API) reference documentation lists stable details.")))
+                .startsWith("p:(", "w:API", "p:)", "_: ", "w:reference");
+        assertThat(show(WordTokenizer.paragraph("> (RFC) reference")))
+                .containsExactly("y:>", "_: ", "p:(", "w:RFC", "p:)", "_: ", "w:reference");
+        assertThat(show(WordTokenizer.paragraph("(a1) term")))
+                .containsExactly("p:(", "w:a1", "p:)", "_: ", "w:term");
+    }
+
+    @Test
+    void markersAreRecognisedOnEveryLineButNotInsideOne() {
+        List<DiffToken> tokens = WordTokenizer.paragraph("(a) first and (b) inner\n  (12) second iv. inner\n> iv) third 3) inner");
+        assertThat(tokens).filteredOn(t -> t.type() == DiffToken.Type.NUMBERING)
+                .extracting(DiffToken::text).containsExactly("(a)", "(12)", "iv)");
+        assertThat(join(tokens)).isEqualTo("(a) first and (b) inner\n  (12) second iv. inner\n> iv) third 3) inner");
+    }
+
+    /** Heading starts: the recognised leading number, or {@code -} when the heading has none. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+        "1.2 Project Scope|1.2",
+        "1.2.3 Scope|1.2.3",
+        "1.2. Scope|1.2.",
+        "12 Scope|12",
+        "12. Scope|12.",
+        "3) Scope|3)",
+        "(a) Scope|(a)",
+        "b. Scope|b.",
+        "C) Scope|C)",
+        "IV. Results|IV.",
+        "iv) Results|iv)",
+        "\"  2. Indented\"|2.",
+        "2024 Budget|-",
+        "2024. Budget|-",
+        "0 Preface|-",
+        "(12) Scope|-",
+        "(iv) Scope|-",
+        "(API) Scope|-",
+        "(a1) Scope|-",
+        "1.2Scope|-",
+        "12|-",
+        "\"1.2 \"|-",
+        "Scope 1.2 inside|-"
+    })
+    void headingNumbersFollowTheAgreedGrammar(String text, String marker) {
+        List<DiffToken> tokens = WordTokenizer.heading(text);
+        List<String> numbering = tokens.stream().filter(t -> t.type() == DiffToken.Type.NUMBERING).map(DiffToken::text).toList();
+        if (marker.equals("-")) {
+            assertThat(numbering).as(text).isEmpty();
+        } else {
+            assertThat(numbering).as(text).containsExactly(marker);
+        }
+        assertThat(join(tokens)).isEqualTo(text);
     }
 
     @Test

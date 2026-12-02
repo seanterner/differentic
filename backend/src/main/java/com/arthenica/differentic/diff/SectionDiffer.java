@@ -127,7 +127,11 @@ final class SectionDiffer {
             String b = revised.heading();
             String id = unifiedId + ".h";
             if (a == null && b == null) {
-                return null;
+                // A level edit between two empty headings is still a visible modification.
+                boolean relevelled = original.level() > 0 && revised.level() > 0 && original.level() != revised.level();
+                return relevelled
+                        ? new UnifiedBlock(id, UnifiedBlock.Kind.HEADING, ChangeType.MODIFIED, null, null, false, List.of())
+                        : null;
             }
             if (a == null || b == null) {
                 return wholeBlock(id, UnifiedBlock.Kind.HEADING, null, a == null ? b : a, a == null, false);

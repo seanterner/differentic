@@ -1,30 +1,22 @@
 package com.arthenica.differentic.diff;
 
+import com.arthenica.differentic.text.OrderedMarkers;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Splits headings and paragraphs into display tokens: words, whitespace runs, single punctuation
- * and symbol characters, and recognised numbering markers.
+ * and symbol characters, and numbering markers recognised by the shared {@link OrderedMarkers}
+ * grammar. Joining the tokens reproduces the source text exactly.
  */
 final class WordTokenizer {
-
-    /** One leading section number in a heading, followed by whitespace and more text. */
-    private static final Pattern HEADING_NUMBER = Pattern.compile(
-            "(?:\\d{1,3}(?:\\.\\d{1,3})*\\.?|\\d{1,3}\\)|\\(?[A-Za-z]\\)|[A-Za-z]\\.|(?i:[ivxlcdm]{1,6})[.)])(?=[ \\t\\u00A0]+\\S)");
-
-    /** One ordered list marker at the start of a line, followed by horizontal whitespace. */
-    private static final Pattern LIST_NUMBER = Pattern.compile(
-            "(?:\\d{1,3}[.)]|[A-Za-z][.)]|\\([A-Za-z0-9]{1,3}\\)|(?i:[ivxlcdm]{1,6})[.)])(?=[ \\t\\u00A0])");
 
     private WordTokenizer() {}
 
     static List<DiffToken> heading(String text) {
         List<DiffToken> out = new ArrayList<>();
         int start = horizontalWhitespace(text, 0, out);
-        start = numbering(text, start, HEADING_NUMBER, out);
+        start = numbering(text, start, OrderedMarkers.headingNumberEnd(text, start), out);
         scan(text, start, false, out);
         return out;
     }
@@ -69,16 +61,15 @@ final class WordTokenizer {
             out.add(DiffToken.of(DiffToken.Type.SYMBOL, ">"));
             i = horizontalWhitespace(text, i + 1, out);
         }
-        return numbering(text, i, LIST_NUMBER, out);
+        return numbering(text, i, OrderedMarkers.listMarkerEnd(text, i), out);
     }
 
-    private static int numbering(String text, int from, Pattern pattern, List<DiffToken> out) {
-        Matcher matcher = pattern.matcher(text).region(from, text.length());
-        if (!matcher.lookingAt()) {
+    /** Emits the marker ending at {@code end}, if any, and the whitespace after it as numbering tokens. */
+    private static int numbering(String text, int from, int end, List<DiffToken> out) {
+        if (end < 0) {
             return from;
         }
-        out.add(DiffToken.of(DiffToken.Type.NUMBERING, matcher.group()));
-        int end = matcher.end();
+        out.add(DiffToken.of(DiffToken.Type.NUMBERING, text.substring(from, end)));
         int i = end;
         while (i < text.length() && isHorizontalWhitespace(text.charAt(i))) {
             i++;
@@ -151,7 +142,7 @@ final class WordTokenizer {
     }
 
     private static boolean isHorizontalWhitespace(char c) {
-        return c == ' ' || c == '\t' || c == ' ';
+        return OrderedMarkers.isMarkerSpace(c);
     }
 
     private static boolean isDigit(int cp) {

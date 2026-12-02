@@ -47,7 +47,8 @@ public record CompareResponse(
             @Schema(description = "Zero-based revised section index; omitted for a removed section.") Integer revisedIndex,
             @Schema(description = "Revised heading level, 0 without a heading line; omitted for a removed section.")
                     Integer revisedLevel,
-            @Schema(description = "Heading block; omitted when neither side has heading text.") Block heading,
+            @Schema(description = "Heading block; omitted when neither side has heading text, unless both sides have"
+                    + " headings at different levels. That level edit is a MODIFIED block with no segments.") Block heading,
             @Schema(description = "Body blocks in display order; may be empty.", requiredMode = Schema.RequiredMode.REQUIRED)
                     List<Block> blocks) {}
 

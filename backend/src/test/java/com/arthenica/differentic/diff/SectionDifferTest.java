@@ -141,6 +141,61 @@ class SectionDifferTest {
 
     @ParameterizedTest
     @EnumSource(WordAlgorithm.class)
+    void numberingIgnoreSuppressesAgreedMarkersWithRecoverableText(WordAlgorithm algorithm) {
+        DocumentSection a = section("s1", "1.2 Scope",
+                "(a) first", "(12) second", "3) third", "iv. fourth", "  > iv) fifth", "(API) reference documentation lists stable details.");
+        DocumentSection b = section("s1", "2.1 Scope",
+                "(b) first", "(13) second", "4) third", "v. fourth", "  > v) fifth", "(RFC) reference documentation lists stable details.");
+        UnifiedSection section = diff(a, b, algorithm, IgnoreCategory.NUMBERING).section();
+
+        assertThat(section.heading().change()).isEqualTo(ChangeType.UNCHANGED);
+        assertThat(render(section.heading())).isEqualTo("<~1.2 |2.1 ~>Scope");
+        List<UnifiedBlock> blocks = section.blocks();
+        assertThat(blocks).hasSize(6);
+        assertThat(render(blocks.subList(0, 5))).isEqualTo(
+                "<~(a) |(b) ~>first ¶ <~(12) |(13) ~>second ¶ <~3) |4) ~>third ¶ <~iv. |v. ~>fourth ¶   > <~iv) |v) ~>fifth");
+        assertThat(blocks.subList(0, 5)).allSatisfy(block -> {
+            assertThat(block.change()).isEqualTo(ChangeType.UNCHANGED);
+            assertThat(block.segments()).filteredOn(seg -> seg.type() == Segment.Type.SUPPRESSED).singleElement()
+                    .satisfies(seg -> assertThat(seg.ignored()).containsExactly(IgnoreCategory.NUMBERING));
+        });
+
+        assertApiToRfcIsVisible(blocks.get(5));
+        assertThat(section.change()).isEqualTo(ChangeType.MODIFIED);
+    }
+
+    @ParameterizedTest
+    @EnumSource(WordAlgorithm.class)
+    void numberingIgnoreLeavesNonMarkersVisible(WordAlgorithm algorithm) {
+        DocumentSection a = section("s1", "(iv) Scope",
+                "(iv) clause text", "2024. budget line", "- bullet text", "see 1. inside", "(a1) mixed term", "(0) zero item");
+        DocumentSection b = section("s1", "(vi) Scope",
+                "(vi) clause text", "2025. budget line", "* bullet text", "see 2. inside", "(b2) mixed term", "(00) zero item");
+        UnifiedSection section = diff(a, b, algorithm, IgnoreCategory.NUMBERING).section();
+
+        assertThat(render(section.heading())).isEqualTo("([-iv-]{+vi+}) Scope");
+        assertThat(render(section.blocks())).isEqualTo(
+                "([-iv-]{+vi+}) clause text ¶ [-2024-]{+2025+}. budget line ¶ [---]{+*+} bullet text"
+                        + " ¶ see [-1-]{+2+}. inside ¶ ([-a1-]{+b2+}) mixed term ¶ ([-0-]{+00+}) zero item");
+        assertThat(section.blocks()).allSatisfy(block -> {
+            assertThat(block.change()).isEqualTo(ChangeType.MODIFIED);
+            assertThat(block.hasSuppressed()).isFalse();
+        });
+    }
+
+    /** The report's paragraph: the edit is removed and added content, never a NUMBERING suppression. */
+    static void assertApiToRfcIsVisible(UnifiedBlock block) {
+        assertThat(render(block)).isEqualTo("([-API-]{+RFC+}) reference documentation lists stable details.");
+        assertThat(block.change()).isEqualTo(ChangeType.MODIFIED);
+        assertThat(block.segments()).noneMatch(seg -> seg.type() == Segment.Type.SUPPRESSED);
+        assertThat(block.segments()).filteredOn(seg -> seg.type() == Segment.Type.REMOVED).extracting(Segment::text)
+                .containsExactly("API");
+        assertThat(block.segments()).filteredOn(seg -> seg.type() == Segment.Type.ADDED).extracting(Segment::text)
+                .containsExactly("RFC");
+    }
+
+    @ParameterizedTest
+    @EnumSource(WordAlgorithm.class)
     void headingNumberingAndLevelChanges(WordAlgorithm algorithm) {
         DocumentSection a = section("s1", 2, "1.2 Project Scope", "Body text.");
         DocumentSection renumbered = section("s1", 2, "2.1 Project Scope", "Body text.");
@@ -159,6 +214,45 @@ class SectionDifferTest {
 
         UnifiedSection lost = diff(a, section("s1", null, "Body text."), algorithm).section();
         assertThat(lost.heading().change()).isEqualTo(ChangeType.REMOVED);
+    }
+
+    @ParameterizedTest
+    @EnumSource(WordAlgorithm.class)
+    void emptyHeadingLevelEditIsAModifiedHeadingBlock(WordAlgorithm algorithm) {
+        String body = "Body text stays the same.";
+        DocumentSection h1 = section("s1", 1, null, body);
+        DocumentSection h2 = section("s1", 2, null, body);
+        for (IgnoreCategory[] ignore : List.of(
+                new IgnoreCategory[0], new IgnoreCategory[] {IgnoreCategory.NUMBERING}, IgnoreCategory.values())) {
+            UnifiedSection section = diff(h1, h2, algorithm, ignore).section();
+            assertThat(section.originalLevel()).isEqualTo(1);
+            assertThat(section.revisedLevel()).isEqualTo(2);
+            assertThat(section.change()).isEqualTo(ChangeType.MODIFIED);
+            UnifiedBlock heading = section.heading();
+            assertThat(heading.id()).isEqualTo("u1.h");
+            assertThat(heading.kind()).isEqualTo(UnifiedBlock.Kind.HEADING);
+            assertThat(heading.change()).isEqualTo(ChangeType.MODIFIED);
+            assertThat(heading.coarsened()).isFalse();
+            assertThat(heading.segments()).isEmpty();
+            assertThat(section.blocks()).singleElement().satisfies(block -> {
+                assertThat(block.change()).isEqualTo(ChangeType.UNCHANGED);
+                assertThat(render(block)).isEqualTo(body);
+            });
+        }
+
+        // Equal levels, or a side without a heading line, are not a level edit.
+        for (DocumentSection other : List.of(section("s1", 1, null, body), section("s1", 0, null, body))) {
+            UnifiedSection same = diff(h1, other, algorithm, IgnoreCategory.NUMBERING).section();
+            assertThat(same.heading()).isNull();
+            assertThat(same.change()).isEqualTo(ChangeType.UNCHANGED);
+            assertThat(same.blocks()).extracting(UnifiedBlock::change).containsOnly(ChangeType.UNCHANGED);
+        }
+
+        // Non-empty headings keep their word diff alongside a level edit.
+        UnifiedSection textAndLevel = diff(section("s1", 1, "Alpha scope", body), section("s1", 2, "Beta scope", body), algorithm)
+                .section();
+        assertThat(render(textAndLevel.heading())).isEqualTo("[-Alpha-]{+Beta+} scope");
+        assertThat(textAndLevel.change()).isEqualTo(ChangeType.MODIFIED);
     }
 
     @ParameterizedTest

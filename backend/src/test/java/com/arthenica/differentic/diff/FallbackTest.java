@@ -12,6 +12,8 @@ import com.arthenica.differentic.trace.TraceEventType;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * Budget fallback: Histogram paragraph alignment, selected-algorithm reruns on changed blocks, and
@@ -153,6 +155,39 @@ class FallbackTest {
         SectionDiffer.Result rerun = diff(properties(5, 1 << 20, 1 << 20, 1 << 30), c, d, WordAlgorithm.MYERS, IgnoreCategory.CASE);
         assertThat(rerun.section().diffMode()).isEqualTo(UnifiedSection.DiffMode.PARAGRAPH_ALIGNED);
         assertThat(render(rerun.section().blocks().getFirst())).isEqualTo("<~Red|red~> [-green-]{+GREY+}");
+    }
+
+    @ParameterizedTest
+    @EnumSource(WordAlgorithm.class)
+    void histogramRerunKeepsParenthesizedProseVisibleUnderNumberingIgnore(WordAlgorithm algorithm) {
+        // Myers: work limit 10. LCS: 100 cells. The section exceeds either; single-token blocks fit.
+        DiffProperties limits = algorithm == WordAlgorithm.MYERS
+                ? properties(10, 1 << 20, 1 << 20, 1 << 30)
+                : properties(1 << 30, 1 << 30, 100, 1 << 30);
+        String api = "(API) reference documentation lists stable details.";
+        String rfc = "(RFC) reference documentation lists stable details.";
+        DocumentSection a = section("s1", null, "(a) alpha beta gamma", "Unchanged paragraph number two.", api,
+                "Unchanged paragraph number four.", LONG);
+        DocumentSection b = section("s1", null, "(b) alpha beta gamma", "Unchanged paragraph number two.", rfc,
+                "Unchanged paragraph number four.", LONG_EDITED);
+
+        SectionDiffer.Result result = diff(limits, a, b, algorithm, IgnoreCategory.NUMBERING);
+        assertThat(result.section().diffMode()).isEqualTo(UnifiedSection.DiffMode.PARAGRAPH_ALIGNED);
+        WordDiffFallbackPayload fallback = payload(result, TraceEventType.WORD_DIFF_FALLBACK, WordDiffFallbackPayload.class);
+        assertThat(fallback.histogramRan()).isTrue();
+        // p1 aligns because only its marker differs; p2 and p4 are equal.
+        assertThat(fallback.alignedParagraphCount()).isEqualTo(3);
+        assertThat(fallback.blocks()).extracting(WordDiffFallbackPayload.Block::outcome)
+                .containsExactly(WordDiffFallbackPayload.Outcome.DIFFED, WordDiffFallbackPayload.Outcome.COARSENED);
+
+        List<UnifiedBlock> blocks = result.section().blocks();
+        assertThat(render(blocks.getFirst())).isEqualTo("<~(a) |(b) ~>alpha beta gamma");
+        assertThat(blocks.getFirst().change()).isEqualTo(ChangeType.UNCHANGED);
+        assertThat(blocks.getFirst().segments()).filteredOn(seg -> seg.type() == Segment.Type.SUPPRESSED).singleElement()
+                .satisfies(seg -> assertThat(seg.ignored()).containsExactly(IgnoreCategory.NUMBERING));
+        UnifiedBlock rerun = blocks.get(2);
+        assertThat(rerun.coarsened()).isFalse();
+        SectionDifferTest.assertApiToRfcIsVisible(rerun);
     }
 
     @Test
