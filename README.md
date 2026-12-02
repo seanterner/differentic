@@ -17,6 +17,28 @@ Requirements: JDK 21. Gradle downloads its own Node.js. Running `npm` directly i
 
 The packaged jar serves the React build at `/` and the API on the same origin. It runs as one instance with no application database.
 
+## Design decisions
+
+### Section matching
+
+Sections are paired by body content first. A similar heading adds a small bonus (0.1 by default), because headings change often. The default is a configured setting: `differentic.matching.heading-bonus` sets how much weight a heading gets compared with the body, so a higher value makes headings count for more. For each original and revised pair, the matcher scores the overlap of distinct words (Jaccard). If that score is below 0.5, it also scores TF-IDF cosine and keeps the higher of the two. A pair needs a body score of at least 0.35 to be a candidate.
+
+Original sections claim targets in order of their best score, and each revised section is used once. Candidates within 0.02 of the best are separated by word-trigram overlap, then by document order. Matching never reads the Ignore settings, so toggling them cannot change which sections pair up. The thresholds live under `differentic.matching.*`.
+
+### Word diff
+
+Each matched section is diffed as one stream of tokens: words, whitespace, punctuation and numbering markers. Joining the tokens gives back the exact source text. Myers is the default and LCS is available. Both run under a work and memory budget, so one very large paragraph cannot stall the server.
+
+If the section-wide diff goes over budget, Histogram aligns the paragraphs and the chosen algorithm runs again on each changed block. A block that still goes over budget shows as one removal and one addition, marked `coarsened`. The comparison always finishes, with less detail only where the input was too big. Ignore options (whitespace, case, punctuation, numbering) mark a change as suppressed instead of dropping it, so the reviewer can see what was hidden.
+
+### API design
+
+Upload and compare are separate steps. A client uploads each file once, then compares by file ID. Changing the algorithm or Ignore settings does not re-upload anything. IDs belong to the browser session that uploaded them.
+
+`POST /compare` returns the whole diff and suits scripts and small files. `POST /comparisons` computes the same result once, keeps it in memory, and returns a summary with the page holding the first change. The client reads other pages through opaque cursors. Paging cut the first-render time by 43% on sparse edits and 52% on dense edits in the [packaged benchmark](docs/large-file-review-performance.md). An identical repeat request reuses the stored result.
+
+Errors use `application/problem+json` (RFC 9457) with a stable `code`, so clients can branch on the code instead of parsing messages.
+
 ## Review API and measurements
 
 `POST /compare` returns the full diff. The workspace uses `POST /comparisons` and reads retained pages using the cursors in its response. See the [paged response example](docs/paged-comparison.md) and the [packaged benchmark](docs/large-file-review-performance.md).
