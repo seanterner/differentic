@@ -1,6 +1,7 @@
 package com.arthenica.differentic.trace;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.arthenica.differentic.trace.TraceCompactor.CompactionRun;
 import com.arthenica.differentic.trace.TraceCompactor.SegmentReport;
@@ -11,6 +12,8 @@ import java.nio.channels.FileLock;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.PosixFilePermission;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -18,10 +21,13 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -40,7 +46,18 @@ class TraceCompactorTest {
     @TempDir
     Path root;
 
-    private final TraceCompactor compactor = new TraceCompactor();
+    /** Segments whose rebuild fails just before publication, as an injected write fault. */
+    private final Set<String> faults = new HashSet<>();
+
+    /** Segments that reached publication, in order. */
+    private final List<String> publishAttempts = new ArrayList<>();
+
+    private final TraceCompactor compactor = new TraceCompactor(segment -> {
+        publishAttempts.add(segment);
+        if (faults.contains(segment)) {
+            throw new IOException("injected fault for " + segment);
+        }
+    });
 
     @Test
     void compactingTwiceKeepsOneCopyOfEachEventAndTheRawJsonl() throws Exception {
@@ -182,6 +199,169 @@ class TraceCompactorTest {
     }
 
     @Test
+    void aFailedForcedRebuildKeepsTheLastGoodOutputAndTheNextOrdinaryRunRetriesIt() throws Exception {
+        int events = writeLifecycleTrace(1 << 20);
+        Map<Path, String> rawBefore = hashes(rawFiles());
+        compactor.compact(root, false);
+        String segment = segmentName(rawFiles().getFirst());
+        Map<Path, String> goodOutput = hashes(parquetFiles());
+        publishAttempts.clear();
+
+        faults.add(segment);
+        CompactionRun forced = compactor.compact(root, true);
+        assertThat(forced.segments()).singleElement().satisfies(report -> {
+            assertThat(report.status()).isEqualTo(SegmentStatus.FAILED);
+            assertThat(report.error()).contains("injected fault");
+        });
+        assertThat(publishAttempts).containsExactly(segment);
+        assertThat(hashes(parquetFiles())).isEqualTo(goodOutput);
+        assertUniqueEvents(events);
+        assertThat(pendingMarker(segment)).isRegularFile();
+        assertThat(tempFiles()).isEmpty();
+
+        faults.clear();
+        CompactionRun retried = compactor.compact(root, false);
+        assertThat(retried.segments()).singleElement().satisfies(report -> {
+            assertThat(report.status()).isEqualTo(SegmentStatus.COMPACTED);
+            assertThat(report.eventsWritten()).isEqualTo(events);
+            assertThat(report.error()).isNull();
+        });
+        assertThat(pendingMarker(segment)).doesNotExist();
+        assertThat(parquetFiles()).isEqualTo(List.copyOf(goodOutput.keySet()));
+        assertUniqueEvents(events);
+
+        assertThat(compactor.compact(root, false).segments()).extracting(SegmentReport::status)
+                .containsExactly(SegmentStatus.SKIPPED_EXISTING);
+        assertThat(publishAttempts).containsExactly(segment, segment);
+        assertThat(hashes(rawFiles())).isEqualTo(rawBefore);
+        assertThat(tempFiles()).isEmpty();
+    }
+
+    @Test
+    void anOrdinaryRetryThatFailsAgainStaysPendingWhileAnUnaffectedSegmentCompacts() throws Exception {
+        int events = writeLifecycleTrace(400);
+        Map<Path, String> rawBefore = hashes(rawFiles());
+        assertThat(rawBefore).hasSizeGreaterThanOrEqualTo(3);
+        compactor.compact(root, false);
+        List<Path> raw = rawFiles();
+        String failing = segmentName(raw.get(0));
+        String unaffected = segmentName(raw.get(1));
+        Path failingOutput = parquetFile(failing);
+        String goodFailingOutput = hashes(List.of(failingOutput)).get(failingOutput);
+
+        faults.add(failing);
+        CompactionRun forced = compactor.compact(root, true);
+        assertThat(statuses(forced)).containsEntry(failing, SegmentStatus.FAILED)
+                .doesNotContainValue(SegmentStatus.SKIPPED_EXISTING);
+        assertThat(forced.segments()).filteredOn(report -> !report.segment().equals(failing))
+                .extracting(SegmentReport::status).containsOnly(SegmentStatus.COMPACTED);
+
+        // The unaffected segment loses its output, so the ordinary retry has other eligible work.
+        Files.delete(parquetFile(unaffected));
+        CompactionRun retry = compactor.compact(root, false);
+        Map<String, SegmentStatus> retryStatuses = statuses(retry);
+        assertThat(retryStatuses).containsEntry(failing, SegmentStatus.FAILED)
+                .containsEntry(unaffected, SegmentStatus.COMPACTED);
+        assertThat(retryStatuses.entrySet()).filteredOn(entry -> !entry.getKey().equals(failing)
+                        && !entry.getKey().equals(unaffected))
+                .extracting(Map.Entry::getValue).containsOnly(SegmentStatus.SKIPPED_EXISTING);
+        assertThat(pendingMarker(failing)).isRegularFile();
+        assertThat(pendingMarker(unaffected)).doesNotExist();
+        assertThat(hashes(List.of(failingOutput)).get(failingOutput)).isEqualTo(goodFailingOutput);
+        assertThat(parquetFiles()).hasSameSizeAs(rawBefore.keySet());
+        assertUniqueEvents(events);
+
+        faults.clear();
+        Map<String, SegmentStatus> recovered = statuses(compactor.compact(root, false));
+        assertThat(recovered).containsEntry(failing, SegmentStatus.COMPACTED);
+        assertThat(recovered.entrySet()).filteredOn(entry -> !entry.getKey().equals(failing))
+                .extracting(Map.Entry::getValue).containsOnly(SegmentStatus.SKIPPED_EXISTING);
+        assertThat(pendingMarker(failing)).doesNotExist();
+        assertUniqueEvents(events);
+        assertThat(hashes(rawFiles())).isEqualTo(rawBefore);
+    }
+
+    @Test
+    void aPendingMarkerSurvivesStaleTemporaryFileCleanup() throws Exception {
+        int events = writeLifecycleTrace(1 << 20);
+        compactor.compact(root, false);
+        String segment = segmentName(rawFiles().getFirst());
+        faults.add(segment);
+        assertThat(compactor.compact(root, true).hasFailures()).isTrue();
+
+        Path leftover = root.resolve("parquet").resolve("." + segment + ".parquet.0000.tmp");
+        Files.writeString(leftover, "PAR1 partial");
+        CompactionRun stillFailing = compactor.compact(root, false);
+        assertThat(stillFailing.segments()).extracting(SegmentReport::status).containsExactly(SegmentStatus.FAILED);
+        assertThat(leftover).doesNotExist();
+        assertThat(pendingMarker(segment)).isRegularFile();
+
+        faults.clear();
+        assertThat(compactor.compact(root, false).segments()).extracting(SegmentReport::status)
+                .containsExactly(SegmentStatus.COMPACTED);
+        assertThat(pendingMarker(segment)).doesNotExist();
+        assertUniqueEvents(events);
+        assertThat(tempFiles()).isEmpty();
+    }
+
+    @Test
+    void aForcedRebuildThatCannotRecordItsMarkerFailsBeforeRebuilding() throws Exception {
+        int events = writeLifecycleTrace(1 << 20);
+        compactor.compact(root, false);
+        Map<Path, String> goodOutput = hashes(parquetFiles());
+        publishAttempts.clear();
+        // A regular file where the pending directory belongs makes the marker unwritable.
+        Files.writeString(TraceLayout.pendingDir(root), "not a directory");
+
+        CompactionRun forced = compactor.compact(root, true);
+
+        assertThat(forced.segments()).singleElement().satisfies(report -> {
+            assertThat(report.status()).isEqualTo(SegmentStatus.FAILED);
+            assertThat(report.error()).contains("pending");
+        });
+        assertThat(publishAttempts).isEmpty();
+        assertThat(hashes(parquetFiles())).isEqualTo(goodOutput);
+        assertUniqueEvents(events);
+    }
+
+    @Test
+    void aMarkerThatCannotBeClearedIsReportedAndLeavesTheSegmentEligible() throws Exception {
+        int events = writeLifecycleTrace(1 << 20);
+        compactor.compact(root, false);
+        String segment = segmentName(rawFiles().getFirst());
+        faults.add(segment);
+        compactor.compact(root, true);
+        faults.clear();
+
+        Path pendingDir = TraceLayout.pendingDir(root);
+        assumeTrue(pendingDir.getFileSystem().supportedFileAttributeViews().contains("posix"));
+        Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(pendingDir);
+        Files.setPosixFilePermissions(pendingDir, PosixFilePermissions.fromString("r-xr-xr-x"));
+        CompactionRun published;
+        try {
+            Path probe = pendingDir.resolve("probe");
+            assumeTrue(!Files.isWritable(pendingDir), "running with permission to write a read-only directory");
+            published = compactor.compact(root, false);
+            assertThat(probe).doesNotExist();
+        } finally {
+            Files.setPosixFilePermissions(pendingDir, permissions);
+        }
+
+        assertThat(published.segments()).singleElement().satisfies(report -> {
+            assertThat(report.status()).isEqualTo(SegmentStatus.COMPACTED);
+            assertThat(report.error()).contains("pending");
+        });
+        assertThat(pendingMarker(segment)).isRegularFile();
+        assertUniqueEvents(events);
+
+        assertThat(compactor.compact(root, false).segments()).extracting(SegmentReport::status)
+                .containsExactly(SegmentStatus.COMPACTED);
+        assertThat(pendingMarker(segment)).doesNotExist();
+        assertThat(compactor.compact(root, false).segments()).extracting(SegmentReport::status)
+                .containsExactly(SegmentStatus.SKIPPED_EXISTING);
+    }
+
+    @Test
     void reportsBusyWhileAnotherCompactorHoldsTheLock() throws Exception {
         writeLifecycleTrace(1 << 20);
         Files.createDirectories(root);
@@ -191,6 +371,8 @@ class TraceCompactorTest {
             CompactionRun run = compactor.compact(root, false);
             assertThat(run.busy()).isTrue();
             assertThat(parquetFiles()).isEmpty();
+            assertThat(compactor.compact(root, true).busy()).isTrue();
+            assertThat(TraceLayout.pendingDir(root)).doesNotExist();
         }
         assertThat(compactor.compact(root, false).busy()).isFalse();
     }
@@ -247,6 +429,25 @@ class TraceCompactorTest {
 
     private JsonlTraceWriter writer(long segmentMaxBytes) {
         return new JsonlTraceWriter(root, segmentMaxBytes, Clock.systemUTC(), VERSIONS, null);
+    }
+
+    private static String segmentName(Path rawSegment) {
+        String name = rawSegment.getFileName().toString();
+        return name.substring(0, name.length() - JsonlTraceWriter.SEALED_SUFFIX.length());
+    }
+
+    private Path parquetFile(String segment) {
+        return root.resolve("parquet").resolve(segment + TraceCompactor.PARQUET_SUFFIX);
+    }
+
+    private Path pendingMarker(String segment) {
+        return TraceLayout.pendingMarker(root, segment);
+    }
+
+    private static Map<String, SegmentStatus> statuses(CompactionRun run) {
+        Map<String, SegmentStatus> statuses = new LinkedHashMap<>();
+        run.segments().forEach(report -> statuses.put(report.segment(), report.status()));
+        return statuses;
     }
 
     private List<Path> rawFiles() throws IOException {

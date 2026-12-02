@@ -3,9 +3,11 @@ package com.arthenica.differentic.trace;
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
 import java.nio.channels.OverlappingFileLockException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,6 +18,7 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -29,6 +32,11 @@ import org.slf4j.LoggerFactory;
  * <p>Reruns are safe: each segment has exactly one output file, written to a hidden temporary file
  * and moved into place atomically, and rows are deduplicated by {@code event_id}. Raw segments are
  * never modified. Only one compactor runs at a time per trace root, guarded by an OS file lock.
+ *
+ * <p>A forced rebuild of a segment that already has output first records a durable pending marker
+ * under {@link TraceLayout#pendingDir}. Ordinary runs skip existing output only when no marker is
+ * present, so a rebuild that fails keeps the last good Parquet and is retried by the next ordinary
+ * run. The marker is cleared only after the replacement has been published.
  */
 public final class TraceCompactor {
 
@@ -45,6 +53,23 @@ public final class TraceCompactor {
     private static final String VALID = "event_id IS NOT NULL AND event_type IS NOT NULL AND seq IS NOT NULL "
             + "AND TRY_CAST(timestamp AS TIMESTAMPTZ) IS NOT NULL";
 
+    /** Runs after a segment's temporary output is written and before it is published. */
+    @FunctionalInterface
+    interface PublicationCheck {
+        void beforePublish(String segmentName) throws IOException;
+    }
+
+    private final PublicationCheck publicationCheck;
+
+    public TraceCompactor() {
+        this(segmentName -> {});
+    }
+
+    /** For tests that inject a deterministic failure before publication. */
+    TraceCompactor(PublicationCheck publicationCheck) {
+        this.publicationCheck = publicationCheck;
+    }
+
     public CompactionRun compact(Path traceRoot, boolean force) throws IOException {
         Path rawDir = TraceLayout.rawDir(traceRoot);
         Path parquetDir = TraceLayout.parquetDir(traceRoot);
@@ -57,26 +82,58 @@ public final class TraceCompactor {
             }
             deleteTemporaryFiles(parquetDir);
             List<Path> segments = sealedSegments(rawDir);
-            List<SegmentReport> reports = new ArrayList<>(segments.size());
-            if (!segments.isEmpty()) {
+            // Decide every segment, recording pending markers, before any DuckDB setup can fail.
+            SegmentReport[] reports = new SegmentReport[segments.size()];
+            List<Integer> rebuilds = new ArrayList<>();
+            for (int i = 0; i < segments.size(); i++) {
+                reports[i] = plan(traceRoot, parquetDir, segmentName(segments.get(i)), force);
+                if (reports[i] == null) {
+                    rebuilds.add(i);
+                }
+            }
+            if (!rebuilds.isEmpty()) {
                 try (Connection duckdb = DriverManager.getConnection("jdbc:duckdb:")) {
-                    for (Path segment : segments) {
-                        reports.add(compactSegment(duckdb, segment, parquetDir, force));
+                    for (int i : rebuilds) {
+                        reports[i] = compactSegment(duckdb, traceRoot, segments.get(i), parquetDir);
                     }
                 } catch (SQLException e) {
                     throw new IOException("Could not open DuckDB for trace compaction", e);
                 }
             }
-            return new CompactionRun(false, List.copyOf(reports));
+            return new CompactionRun(false, List.of(reports));
         }
     }
 
-    private SegmentReport compactSegment(Connection duckdb, Path segment, Path parquetDir, boolean force) {
-        String segmentName = segmentName(segment);
+    /**
+     * Returns the final report for a segment that will not be rebuilt in this run, or {@code null}
+     * when it should be rebuilt. A forced rebuild over existing output is marked pending first; if
+     * the marker cannot be recorded the segment fails without starting the rebuild.
+     */
+    private static SegmentReport plan(Path traceRoot, Path parquetDir, String segmentName, boolean force) {
         Path target = parquetDir.resolve(segmentName + PARQUET_SUFFIX);
-        if (!force && Files.isRegularFile(target)) {
+        if (!Files.isRegularFile(target)) {
+            return null;
+        }
+        Path marker = TraceLayout.pendingMarker(traceRoot, segmentName);
+        if (Files.isRegularFile(marker)) {
+            log.info("Trace segment {} has a pending rebuild; retrying it", segmentName);
+            return null;
+        }
+        if (!force) {
             return SegmentReport.skipped(segmentName);
         }
+        try {
+            markPending(marker);
+            return null;
+        } catch (IOException | RuntimeException e) {
+            log.warn("Could not record a pending rebuild for trace segment {}; it was not rebuilt", segmentName, e);
+            return SegmentReport.failed(segmentName, "could not record pending rebuild: " + e);
+        }
+    }
+
+    private SegmentReport compactSegment(Connection duckdb, Path traceRoot, Path segment, Path parquetDir) {
+        String segmentName = segmentName(segment);
+        Path target = parquetDir.resolve(segmentName + PARQUET_SUFFIX);
         Path temp = parquetDir.resolve("." + segmentName + PARQUET_SUFFIX + "." + UUID.randomUUID() + TEMP_SUFFIX);
         try (Statement sql = duckdb.createStatement()) {
             long rawLines = countLines(segment);
@@ -91,9 +148,11 @@ public final class TraceCompactor {
                     + "FROM segment_events WHERE " + VALID + " "
                     + "QUALIFY row_number() OVER (PARTITION BY event_id ORDER BY seq) = 1 ORDER BY seq) "
                     + "TO " + literal(temp.toAbsolutePath().toString()) + " (FORMAT parquet)");
+            publicationCheck.beforePublish(segmentName);
             Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            String clearError = clearPending(TraceLayout.pendingMarker(traceRoot, segmentName));
             SegmentReport report = SegmentReport.compacted(segmentName, rawLines, distinct, rawLines - valid,
-                    valid - distinct);
+                    valid - distinct, clearError);
             if (report.malformedLines() > 0) {
                 log.warn("Trace segment {} had {} malformed line(s); they were left out of Parquet",
                         segmentName, report.malformedLines());
@@ -113,6 +172,44 @@ public final class TraceCompactor {
             } catch (SQLException e) {
                 log.debug("Could not drop temporary table", e);
             }
+        }
+    }
+
+    /** Durably records that a segment's existing output must be rebuilt. */
+    private static void markPending(Path marker) throws IOException {
+        Path dir = Files.createDirectories(marker.getParent());
+        try (FileChannel channel = FileChannel.open(marker, StandardOpenOption.CREATE, StandardOpenOption.WRITE,
+                StandardOpenOption.TRUNCATE_EXISTING)) {
+            channel.write(ByteBuffer.wrap(("forced rebuild requested " + Instant.now() + "\n")
+                    .getBytes(StandardCharsets.UTF_8)));
+            channel.force(true);
+        }
+        syncDirectory(dir);
+    }
+
+    /**
+     * Clears a pending marker after publication. Returns an error description when the marker could
+     * not be removed; the segment then stays eligible and the next run safely rebuilds it again.
+     */
+    private static String clearPending(Path marker) {
+        try {
+            if (Files.deleteIfExists(marker)) {
+                syncDirectory(marker.getParent());
+            }
+            return null;
+        } catch (IOException | RuntimeException e) {
+            log.warn("Published trace segment output but could not clear pending marker {}; "
+                    + "the next run will rebuild it again", marker, e);
+            return "published, but could not clear pending marker: " + e;
+        }
+    }
+
+    /** Best-effort fsync of a directory entry change; not every platform can open a directory. */
+    private static void syncDirectory(Path dir) {
+        try (FileChannel channel = FileChannel.open(dir, StandardOpenOption.READ)) {
+            channel.force(true);
+        } catch (IOException | RuntimeException e) {
+            log.debug("Could not sync directory {}", dir, e);
         }
     }
 
@@ -214,8 +311,14 @@ public final class TraceCompactor {
 
         static SegmentReport compacted(
                 String segment, long rawLines, long eventsWritten, long malformedLines, long duplicatesDropped) {
-            return new SegmentReport(
-                    segment, SegmentStatus.COMPACTED, rawLines, eventsWritten, malformedLines, duplicatesDropped, null);
+            return compacted(segment, rawLines, eventsWritten, malformedLines, duplicatesDropped, null);
+        }
+
+        /** A published segment; {@code error} notes a follow-up problem such as an uncleared marker. */
+        static SegmentReport compacted(String segment, long rawLines, long eventsWritten, long malformedLines,
+                long duplicatesDropped, String error) {
+            return new SegmentReport(segment, SegmentStatus.COMPACTED, rawLines, eventsWritten, malformedLines,
+                    duplicatesDropped, error);
         }
 
         static SegmentReport skipped(String segment) {

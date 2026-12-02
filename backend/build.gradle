@@ -42,8 +42,25 @@ springBoot {
 }
 
 tasks.named('test') {
-    useJUnitPlatform()
+    useJUnitPlatform {
+        excludeTags 'packaged'
+    }
     systemProperty 'differentic.trace.dir', layout.buildDirectory.dir('test-trace').get().asFile.absolutePath
+}
+
+// Regressions that launch the packaged jar in fresh processes: ./gradlew :backend:packagedCompactionTest
+def packagedJar = tasks.named('bootJar').flatMap { it.archiveFile }
+tasks.register('packagedCompactionTest', Test) {
+    group = 'verification'
+    description = 'Runs the DuckDB forced-rebuild retry regression against the packaged TraceCompactionMain.'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform {
+        includeTags 'packaged'
+    }
+    inputs.file(packagedJar).withPropertyName('packagedJar')
+    jvmArgumentProviders.add({ ["-Ddifferentic.packagedJar=${packagedJar.get().asFile.absolutePath}"] } as CommandLineArgumentProvider)
+    outputs.upToDateWhen { false }
 }
 
 // On-demand trace compaction: ./gradlew :backend:compactTrace [-PtraceDir=trace] [-Pforce]

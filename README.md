@@ -13,6 +13,7 @@ Requirements: JDK 21. Gradle downloads its own Node.js. Running `npm` directly i
 | Run the frontend dev server on port 5173, proxying API calls to 8080 | `cd frontend && npm ci && npm run dev` |
 | Compact sealed trace segments to Parquet on demand (add `-Pforce` to rebuild) | `./gradlew :backend:compactTrace -PtraceDir=trace` |
 | Compact with the packaged jar | `java -cp backend/build/libs/differentic-0.1.0-SNAPSHOT.jar -Dloader.main=com.arthenica.differentic.trace.TraceCompactionMain org.springframework.boot.loader.launch.PropertiesLauncher trace` |
+| Run the forced-rebuild retry regression against the packaged compaction CLI | `./gradlew :backend:packagedCompactionTest` |
 
 The packaged jar serves the React build at `/` and the API on the same origin. It runs as one instance with no application database.
 
@@ -23,3 +24,5 @@ The backend appends events to `trace/raw/*.jsonl` under its working directory (`
 ```sql
 SELECT event_type, count(*) FROM read_parquet('trace/parquet/*.parquet') GROUP BY ALL;
 ```
+
+A forced rebuild of a segment that already has Parquet first writes `trace/compaction-pending/<segment>.rebuild`. If the rebuild fails, the last good Parquet and the raw JSONL stay as they were and the marker remains, so the next ordinary run (startup, rotation, or the CLI without `--force`) retries the segment and replaces its Parquet atomically. The marker is removed after the replacement is published.
