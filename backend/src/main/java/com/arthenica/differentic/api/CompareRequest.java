@@ -17,8 +17,7 @@ public record CompareRequest(
         @Schema(
                         description = "Word-diff algorithm. Omitted or null means MYERS. Case-sensitive.",
                         allowableValues = {"MYERS", "LCS"},
-                        defaultValue = "MYERS",
-                        nullable = true)
+                        defaultValue = "MYERS")
                 String algorithm,
-        @Schema(description = "Ignore settings. Omitted or null means every setting is off.", nullable = true)
+        @Schema(description = "Ignore settings. Omitted or null means every setting is off.")
                 IgnoreOptions ignore) {}

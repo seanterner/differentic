@@ -1,0 +1,166 @@
+package com.arthenica.differentic.api;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.util.ArrayList;
+import java.util.List;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/** The generated OpenAPI document describes both routes and the schemas the browser client uses. */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class OpenApiSmokeTest {
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    private static final String SCHEMAS = "#/components/schemas/";
+
+    @LocalServerPort
+    int port;
+
+    private JsonNode api;
+
+    @BeforeEach
+    void fetch() throws Exception {
+        HttpResponse<String> response = HttpClient.newHttpClient().send(
+                HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/v3/api-docs")).build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(200);
+        api = JSON.readTree(response.body());
+    }
+
+    @Test
+    void documentsExactlyTheTwoRoutes() {
+        assertThat(api.get("openapi").asString()).startsWith("3.");
+        assertThat(names(api.get("paths"))).containsExactlyInAnyOrder("/upload", "/compare");
+        assertThat(names(api.get("paths").get("/upload"))).containsExactly("post");
+        assertThat(names(api.get("paths").get("/compare"))).containsExactly("post");
+    }
+
+    @Test
+    void uploadTakesOneMultipartFile() {
+        JsonNode upload = api.get("paths").get("/upload").get("post");
+        assertThat(names(upload.get("requestBody").get("content"))).containsExactly("multipart/form-data");
+        JsonNode form = upload.get("requestBody").get("content").get("multipart/form-data").get("schema");
+        assertThat(names(form.get("properties"))).containsExactly("file");
+        assertThat(form.get("properties").get("file").get("type").asString()).isEqualTo("string");
+        assertThat(form.get("properties").get("file").get("format").asString()).isEqualTo("binary");
+
+        assertThat(ref(upload.get("responses").get("200").get("content").get("application/json")))
+                .isEqualTo(SCHEMAS + "UploadResponse");
+        assertThat(names(upload.get("responses"))).contains("200", "400", "413", "415", "422");
+        assertThat(names(schema("UploadResponse").get("properties")))
+                .containsExactlyInAnyOrder("fileId", "fileName", "sectionCount", "warnings");
+    }
+
+    @Test
+    void compareTakesJsonAndReturnsTheUnifiedDiff() {
+        JsonNode compare = api.get("paths").get("/compare").get("post");
+        assertThat(compare.get("requestBody").get("required").asBoolean()).isTrue();
+        assertThat(names(compare.get("requestBody").get("content"))).containsExactly("application/json");
+        assertThat(ref(compare.get("requestBody").get("content").get("application/json")))
+                .isEqualTo(SCHEMAS + "CompareRequest");
+
+        JsonNode responses = compare.get("responses");
+        assertThat(names(responses)).containsExactlyInAnyOrder("200", "400", "404", "415", "500");
+        assertThat(ref(responses.get("200").get("content").get("application/json"))).isEqualTo(SCHEMAS + "CompareResponse");
+        for (String status : List.of("400", "404", "415", "500")) {
+            assertThat(ref(responses.get(status).get("content").get("application/problem+json")))
+                    .isEqualTo(SCHEMAS + "ApiProblem");
+        }
+    }
+
+    @Test
+    void compareRequestSchema() {
+        JsonNode request = schema("CompareRequest");
+        assertThat(names(request.get("properties")))
+                .containsExactlyInAnyOrder("oldFileId", "newFileId", "algorithm", "ignore");
+        assertThat(texts(request.get("required"))).containsExactlyInAnyOrder("oldFileId", "newFileId");
+        assertThat(texts(request.get("properties").get("algorithm").get("enum"))).containsExactly("MYERS", "LCS");
+        assertThat(request.get("properties").get("algorithm").get("default").asString()).isEqualTo("MYERS");
+        assertThat(ref(request.get("properties").get("ignore"))).isEqualTo(SCHEMAS + "IgnoreOptions");
+        assertThat(request.get("properties").get("ignore").has("type")).isFalse();
+
+        JsonNode ignore = schema("IgnoreOptions");
+        assertThat(names(ignore.get("properties")))
+                .containsExactlyInAnyOrder("whitespace", "case", "punctuation", "numbering");
+        ignore.get("properties").forEach(p -> assertThat(p.get("type").asString()).isEqualTo("boolean"));
+    }
+
+    @Test
+    void unifiedResultSchemas() {
+        JsonNode response = schema("CompareResponse");
+        assertThat(names(response.get("properties")))
+                .containsExactlyInAnyOrder("comparisonId", "oldFileId", "newFileId", "algorithm", "ignore", "sections");
+        assertThat(texts(response.get("required")))
+                .containsExactlyInAnyOrder("comparisonId", "oldFileId", "newFileId", "algorithm", "ignore", "sections");
+        assertThat(ref(response.get("properties").get("sections").get("items"))).isEqualTo(SCHEMAS + "UnifiedSection");
+
+        JsonNode section = schema("UnifiedSection");
+        assertThat(names(section.get("properties"))).containsExactlyInAnyOrder(
+                "id", "change", "moved", "diffMode",
+                "originalSectionId", "originalIndex", "originalLevel",
+                "revisedSectionId", "revisedIndex", "revisedLevel",
+                "heading", "blocks");
+        assertThat(texts(section.get("properties").get("change").get("enum")))
+                .containsExactly("UNCHANGED", "MODIFIED", "ADDED", "REMOVED");
+        assertThat(texts(section.get("properties").get("diffMode").get("enum")))
+                .containsExactly("WORD", "PARAGRAPH_ALIGNED", "WHOLE_SECTION");
+        assertThat(ref(section.get("properties").get("heading"))).isEqualTo(SCHEMAS + "UnifiedBlock");
+        assertThat(ref(section.get("properties").get("blocks").get("items"))).isEqualTo(SCHEMAS + "UnifiedBlock");
+
+        JsonNode block = schema("UnifiedBlock");
+        assertThat(names(block.get("properties"))).containsExactlyInAnyOrder(
+                "id", "kind", "change", "originalParagraphId", "revisedParagraphId", "coarsened", "segments");
+        assertThat(ref(block.get("properties").get("segments").get("items"))).isEqualTo(SCHEMAS + "DiffSegment");
+
+        JsonNode segment = schema("DiffSegment");
+        assertThat(names(segment.get("properties")))
+                .containsExactlyInAnyOrder("type", "text", "originalText", "revisedText", "ignored");
+        assertThat(texts(segment.get("properties").get("type").get("enum")))
+                .containsExactly("EQUAL", "REMOVED", "ADDED", "SUPPRESSED");
+        assertThat(texts(segment.get("properties").get("ignored").get("items").get("enum")))
+                .containsExactly("WHITESPACE", "CASE", "PUNCTUATION", "NUMBERING");
+    }
+
+    @Test
+    void problemSchemaCarriesTheRecoveryFields() {
+        JsonNode problem = schema("ApiProblem");
+        assertThat(names(problem.get("properties")))
+                .contains("title", "status", "detail", "code", "unavailable", "comparisonId");
+        assertThat(texts(problem.get("properties").get("unavailable").get("items").get("enum")))
+                .containsExactly("oldFileId", "newFileId");
+        assertThat(texts(problem.get("properties").get("code").get("enum"))).containsExactlyInAnyOrder(
+                "INVALID_REQUEST", "UNSUPPORTED_ALGORITHM", "FILE_UNAVAILABLE", "NOT_JSON", "COMPARISON_FAILED");
+    }
+
+    private JsonNode schema(String name) {
+        JsonNode schema = api.get("components").get("schemas").get(name);
+        assertThat(schema).as("schema %s", name).isNotNull();
+        return schema;
+    }
+
+    private static String ref(JsonNode node) {
+        JsonNode target = node.has("schema") ? node.get("schema") : node;
+        return target.get("$ref").asString();
+    }
+
+    private static List<String> names(JsonNode object) {
+        List<String> names = new ArrayList<>();
+        object.propertyNames().forEach(names::add);
+        return names;
+    }
+
+    private static List<String> texts(JsonNode array) {
+        List<String> values = new ArrayList<>();
+        array.forEach(node -> values.add(node.asString()));
+        return values;
+    }
+}
