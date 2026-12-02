@@ -1,6 +1,6 @@
-// Local review rules. See design.md: Review view. Everything here works on the loaded result only.
+// Local review rules for the loaded page.
 
-import type { CompareResponse, UnifiedBlock, UnifiedSection } from './api'
+import type { BlockPart, PageSection } from './api'
 
 export interface ReviewOptions {
   changesOnly: boolean
@@ -8,7 +8,7 @@ export interface ReviewOptions {
 }
 
 export type BodyItem =
-  | { kind: 'block'; block: UnifiedBlock }
+  | { kind: 'block'; block: BlockPart }
   | { kind: 'collapsed'; key: string; count: number; wholeSection: boolean }
 
 /** Unchanged blocks kept on each side of a change in Changes only. */
@@ -16,21 +16,21 @@ export const CONTEXT_BLOCKS = 1
 /** A run of unchanged blocks collapses only when it would hide at least this many. */
 export const MIN_COLLAPSED_BLOCKS = 2
 
-export function hasSuppressed(block: UnifiedBlock): boolean {
+function hasSuppressed(block: BlockPart): boolean {
   return block.segments.some((segment) => segment.type === 'SUPPRESSED')
 }
 
-export function isChangedBlock(block: UnifiedBlock, options: ReviewOptions): boolean {
+function isChangedBlock(block: BlockPart, options: ReviewOptions): boolean {
   return block.change !== 'UNCHANGED' || (options.showIgnored && hasSuppressed(block))
 }
 
 /** The body items to render for one section under the current review options. */
-export function sectionBody(section: UnifiedSection, options: ReviewOptions, expanded: ReadonlySet<string>): BodyItem[] {
-  const blocks = section.blocks
+export function sectionBody(section: PageSection, options: ReviewOptions, expanded: ReadonlySet<string>): BodyItem[] {
+  const blocks = section.items.filter((item) => item.kind === 'PARAGRAPH')
   const all = blocks.map((block): BodyItem => ({ kind: 'block', block }))
   if (!options.changesOnly || blocks.length === 0) return all
 
-  const headingChanged = section.heading !== undefined && isChangedBlock(section.heading, options)
+  const headingChanged = section.items.some((item) => item.kind === 'HEADING' && isChangedBlock(item, options))
   const changed = blocks.map((block) => isChangedBlock(block, options))
 
   if (!headingChanged && !changed.includes(true)) {
@@ -68,26 +68,4 @@ export function sectionBody(section: UnifiedSection, options: ReviewOptions, exp
     }
   }
   return items
-}
-
-export interface ResultSummary {
-  modified: number
-  added: number
-  removed: number
-  moved: number
-  ignored: number
-}
-
-export function summarise(result: CompareResponse): ResultSummary {
-  const summary: ResultSummary = { modified: 0, added: 0, removed: 0, moved: 0, ignored: 0 }
-  for (const section of result.sections) {
-    if (section.change === 'MODIFIED') summary.modified++
-    if (section.change === 'ADDED') summary.added++
-    if (section.change === 'REMOVED') summary.removed++
-    if (section.moved) summary.moved++
-    for (const block of section.heading ? [section.heading, ...section.blocks] : section.blocks) {
-      summary.ignored += block.segments.filter((segment) => segment.type === 'SUPPRESSED').length
-    }
-  }
-  return summary
 }

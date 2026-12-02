@@ -5,19 +5,24 @@ import static com.arthenica.differentic.matching.MatchingDocs.sec;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.arthenica.differentic.document.ParsedDocument;
+import com.arthenica.differentic.metrics.ReviewMetrics;
 import com.arthenica.differentic.trace.JsonlTraceWriter;
 import com.arthenica.differentic.trace.TraceEventType;
 import com.arthenica.differentic.trace.TraceKey;
 import com.arthenica.differentic.trace.TracePayload;
 import com.arthenica.differentic.trace.TraceRecorder;
 import com.arthenica.differentic.trace.TraceVersions;
+import com.github.benmanes.caffeine.cache.Ticker;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Stream;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
@@ -56,10 +61,17 @@ class SectionMatchingTraceTest {
     @TempDir
     Path root;
 
+    private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+
+    @AfterEach
+    void closeRegistry() {
+        registry.close();
+    }
+
     @Test
     void emitsOnePairEventPerCandidateThenOneDecisionPerSource() {
         RecordingTrace trace = new RecordingTrace();
-        SectionMatching matching = service(trace).match("C1", ORIGINAL, REVISED);
+        SectionMatching matching = service(trace).match("C1", "session-a", "F1", "F2", ORIGINAL, REVISED);
 
         List<Event> pairs = trace.events.stream().filter(e -> e.type() == TraceEventType.SECTION_PAIR_SCORED).toList();
         List<Event> decisions = trace.events.stream().filter(e -> e.type() == TraceEventType.SECTION_MATCH_DECIDED).toList();
@@ -82,6 +94,28 @@ class SectionMatchingTraceTest {
                 .containsExactly("s1>s2", "s2>s1", "s4>s3");
         assertThat(matching.removedSections()).extracting(SectionMatching.Unmatched::sectionId).containsExactly("s3", "s5");
         assertThat(matching.addedSections()).isEmpty();
+    }
+
+    @Test
+    void aCacheHitReplaysAllEvidenceAndRecordsNoMatchingComputeTime() {
+        RecordingTrace trace = new RecordingTrace();
+        SectionMatchingService service = service(trace);
+        SectionMatching first = service.match("C1", "session-a", "F1", "F2", ORIGINAL, REVISED);
+        SectionMatching repeated = service.match("C2", "session-a", "F1", "F2", ORIGINAL, REVISED);
+
+        assertThat(repeated).isSameAs(first);
+        List<Event> originalEvents = trace.events.subList(0, 20);
+        assertThat(trace.events.subList(20, trace.events.size())).containsExactlyElementsOf(originalEvents.stream()
+                .map(event -> new Event(event.type(), TraceKey.comparison("C2"), event.payload()))
+                .toList());
+        assertThat(registry.get("differentic.cache.requests").tags("cache", "matching", "reuse", "miss").counter().count())
+                .isEqualTo(1);
+        assertThat(registry.get("differentic.cache.requests").tags("cache", "matching", "reuse", "hit").counter().count())
+                .isEqualTo(1);
+        assertThat(registry.get("differentic.stage").tags("stage", "matching", "algorithm", "none", "outcome", "success").timer().count())
+                .isEqualTo(1);
+        assertThat(registry.getMeters()).allSatisfy(meter -> assertThat(meter.getId().getTags())
+                .allSatisfy(tag -> assertThat(tag.getValue()).isIn("matching", "miss", "hit", "none", "success")));
     }
 
     @Test
@@ -189,7 +223,8 @@ class SectionMatchingTraceTest {
     }
 
     private SectionMatchingService service(TraceRecorder trace) {
-        return new SectionMatchingService(new SectionMatcher(MatchingProperties.defaults()), trace);
+        MatchingOutcomeCache cache = new MatchingOutcomeCache(Duration.ofMinutes(30), 1 << 20, Ticker.systemTicker());
+        return new SectionMatchingService(new SectionMatcher(MatchingProperties.defaults()), trace, new ReviewMetrics(registry), cache, "test");
     }
 
     private List<JsonNode> writeAndRead() throws IOException {
@@ -199,7 +234,7 @@ class SectionMatchingTraceTest {
     private Path writeSegment() throws IOException {
         TraceVersions versions = new TraceVersions("0.1.0-test", "cfg-0123456789abcdef");
         try (JsonlTraceWriter writer = new JsonlTraceWriter(root, 1 << 20, Clock.systemUTC(), versions, null)) {
-            service(writer).match("C7", ORIGINAL, REVISED);
+            service(writer).match("C7", "session-a", "F1", "F2", ORIGINAL, REVISED);
         }
         try (Stream<Path> files = Files.list(root.resolve("raw"))) {
             return files.filter(p -> p.toString().endsWith(".jsonl")).findFirst().orElseThrow();

@@ -6,6 +6,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+import com.arthenica.differentic.metrics.ReviewMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.arthenica.differentic.diff.ChangeType;
 import com.arthenica.differentic.diff.DiffProperties;
 import com.arthenica.differentic.diff.DocumentDiffService;
@@ -18,6 +20,7 @@ import com.arthenica.differentic.document.DocumentParagraph;
 import com.arthenica.differentic.document.DocumentSection;
 import com.arthenica.differentic.document.ExtractionWarning;
 import com.arthenica.differentic.document.ParsedDocument;
+import com.arthenica.differentic.matching.MatchingOutcomeCache;
 import com.arthenica.differentic.matching.MatchingProperties;
 import com.arthenica.differentic.matching.SectionMatcher;
 import com.arthenica.differentic.matching.SectionMatching;
@@ -101,12 +104,17 @@ class DocumentComparisonServiceTest {
 
     private DocumentComparisonService service(SectionMatchingService matching, DocumentDiffService differ) {
         return new DocumentComparisonService(
-                cache, matching, differ, trace, () -> "C" + ids.incrementAndGet(), () -> clock.getAndAdd(2_500_000L));
+                cache, matching, differ, trace, new ReviewMetrics(new SimpleMeterRegistry()), () -> "C" + ids.incrementAndGet(), () -> clock.getAndAdd(2_500_000L));
+    }
+
+    private SectionMatchingService matching(TraceRecorder recorder) {
+        return new SectionMatchingService(new SectionMatcher(MatchingProperties.defaults()), recorder,
+                new ReviewMetrics(new SimpleMeterRegistry()), new MatchingOutcomeCache(IDLE, 128L << 20, ticker), "test");
     }
 
     private DocumentComparisonService service() {
         return service(
-                new SectionMatchingService(new SectionMatcher(MatchingProperties.defaults()), trace),
+                matching(trace),
                 new DocumentDiffService(defaultDiffProperties(), trace));
     }
 
@@ -258,7 +266,7 @@ class DocumentComparisonServiceTest {
         register("F1", SESSION, ORIGINAL);
         register("F2", SESSION, REVISED);
         SectionMatchingService matching = mock(SectionMatchingService.class);
-        when(matching.match(any(), any(), any()))
+        when(matching.match(any(), any(), any(), any(), any(), any()))
                 .thenThrow(new IllegalStateException("Zanzibar ferries leave the pier at noon."));
 
         assertThatThrownBy(() -> service(matching, mock(DocumentDiffService.class))
@@ -282,7 +290,7 @@ class DocumentComparisonServiceTest {
         register("F1", SESSION, ORIGINAL);
         register("F2", SESSION, REVISED);
         SectionMatchingService matching = mock(SectionMatchingService.class);
-        when(matching.match(any(), any(), any())).thenReturn(new SectionMatching(List.of(), List.of(), List.of()));
+        when(matching.match(any(), any(), any(), any(), any(), any())).thenReturn(new SectionMatching(List.of(), List.of(), List.of()));
         DocumentDiffService differ = mock(DocumentDiffService.class);
         when(differ.diff(any(), any(), any(), any(), any(), any())).thenThrow(new IndexOutOfBoundsException());
 
@@ -305,9 +313,10 @@ class DocumentComparisonServiceTest {
         try (JsonlTraceWriter writer = new JsonlTraceWriter(root, 1 << 20, Clock.systemUTC(), versions, null)) {
             new DocumentComparisonService(
                             cache,
-                            new SectionMatchingService(new SectionMatcher(MatchingProperties.defaults()), writer),
+                            matching(writer),
                             new DocumentDiffService(defaultDiffProperties(), writer),
                             writer,
+                            new ReviewMetrics(new SimpleMeterRegistry()),
                             () -> "C9",
                             System::nanoTime)
                     .compare(SESSION, "F1", "F2", WordAlgorithm.MYERS, IgnoreSettings.NONE);

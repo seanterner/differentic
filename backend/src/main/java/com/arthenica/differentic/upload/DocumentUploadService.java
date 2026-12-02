@@ -4,6 +4,7 @@ import com.arthenica.differentic.document.DocumentFormat;
 import com.arthenica.differentic.document.DocumentParser;
 import com.arthenica.differentic.document.DocumentRejectedException;
 import com.arthenica.differentic.document.ParsedDocument;
+import com.arthenica.differentic.metrics.ReviewMetrics;
 import com.arthenica.differentic.trace.TraceEventType;
 import com.arthenica.differentic.trace.TraceKey;
 import com.arthenica.differentic.trace.TraceRecorder;
@@ -29,13 +30,16 @@ public class DocumentUploadService {
     private final TraceRecorder trace;
     private final FileIdGenerator fileIds;
     private final long maxFileBytes;
+    private final ReviewMetrics metrics;
 
     public DocumentUploadService(
             DocumentParser parser,
             ParsedDocumentCache cache,
             TraceRecorder trace,
             FileIdGenerator fileIds,
-            UploadProperties properties) {
+            UploadProperties properties,
+            ReviewMetrics metrics) {
+        this.metrics = metrics;
         this.parser = parser;
         this.cache = cache;
         this.trace = trace;
@@ -53,9 +57,20 @@ public class DocumentUploadService {
                 .orElseThrow(() -> new UploadRejectedException(
                         UploadErrorCode.UNSUPPORTED_FORMAT, "Supported file types are .md, .markdown, and .txt"));
         byte[] bytes = readAtMost(content, maxFileBytes);
-        ParsedDocument document;
+        metrics.inputBytes(bytes.length);
+        ParsedDocument document = metrics.time(ReviewMetrics.Stage.parse, null, () -> parse(format, bytes));
+        metrics.sections(document.sections().size());
+
+        String fileId = fileIds.next();
+        String contentHash = sha256Hex(bytes);
+        cache.put(new ParsedDocumentCache.Entry(fileId, sessionId, fileName, contentHash, document));
+        trace.append(TraceEventType.FILE_REGISTERED, TraceKey.file(fileId), new FileRegisteredPayload(fileName, contentHash));
+        return new UploadResult(fileId, fileName, document);
+    }
+
+    private ParsedDocument parse(DocumentFormat format, byte[] bytes) {
         try {
-            document = parser.parse(format, bytes);
+            return parser.parse(format, bytes);
         } catch (DocumentRejectedException e) {
             UploadErrorCode code = switch (e.reason()) {
                 case EMPTY -> UploadErrorCode.EMPTY_DOCUMENT;
@@ -63,12 +78,6 @@ public class DocumentUploadService {
             };
             throw new UploadRejectedException(code, e.getMessage());
         }
-
-        String fileId = fileIds.next();
-        String contentHash = sha256Hex(bytes);
-        cache.put(new ParsedDocumentCache.Entry(fileId, sessionId, fileName, contentHash, document));
-        trace.append(TraceEventType.FILE_REGISTERED, TraceKey.file(fileId), new FileRegisteredPayload(fileName, contentHash));
-        return new UploadResult(fileId, fileName, document);
     }
 
     /** Reads the content, failing as too large if it exceeds the limit whatever size was declared. */

@@ -47,6 +47,10 @@ public final class SectionMatcher {
         this.corpusFactory = Objects.requireNonNull(corpusFactory, "corpusFactory");
     }
 
+    MatchingProperties properties() {
+        return properties;
+    }
+
     public MatchingOutcome match(ParsedDocument original, ParsedDocument revised) {
         Objects.requireNonNull(original, "original");
         Objects.requireNonNull(revised, "revised");

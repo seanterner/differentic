@@ -55,7 +55,7 @@ export class Workspace {
   }
 
   /**
-   * Presses Compare, waits for the first /compare response, then for the workspace to leave its busy
+   * Presses Compare, waits for the first /comparisons response, then for the workspace to leave its busy
    * state, which also covers any automatic recovery uploads and retry.
    */
   async compare(): Promise<void> {
@@ -66,12 +66,20 @@ export class Workspace {
     return this.page.getByRole('button', { name: 'Compare', exact: true })
   }
 
+  async apply(): Promise<void> {
+    await this.comparing(() => this.applyButton().click())
+  }
+
+  applyButton() {
+    return this.page.getByRole('button', { name: 'Apply', exact: true })
+  }
+
   /**
-   * Runs an action that starts a comparison (a settings change, say), waits for the first /compare
+   * Runs an action that starts a comparison, waits for the first /comparisons
    * response, then for the workspace to leave its busy state.
    */
   async comparing(action: () => Promise<void>): Promise<void> {
-    const responded = this.page.waitForResponse((response) => new URL(response.url()).pathname === '/compare')
+    const responded = this.page.waitForResponse((response) => new URL(response.url()).pathname === '/comparisons')
     await action()
     await responded
     await this.idle()

@@ -7,6 +7,7 @@ import com.arthenica.differentic.diff.WordAlgorithm;
 import com.arthenica.differentic.document.ParsedDocument;
 import com.arthenica.differentic.matching.SectionMatching;
 import com.arthenica.differentic.matching.SectionMatchingService;
+import com.arthenica.differentic.metrics.ReviewMetrics;
 import com.arthenica.differentic.trace.TraceEventType;
 import com.arthenica.differentic.trace.TraceKey;
 import com.arthenica.differentic.trace.TraceRecorder;
@@ -35,13 +36,15 @@ public class DocumentComparisonService {
     private final SectionMatchingService matching;
     private final DocumentDiffService differ;
     private final TraceRecorder trace;
+    private final ReviewMetrics metrics;
     private final Supplier<String> comparisonIds;
     private final LongSupplier nanoTime;
 
     @Autowired
     public DocumentComparisonService(
-            ParsedDocumentCache cache, SectionMatchingService matching, DocumentDiffService differ, TraceRecorder trace) {
-        this(cache, matching, differ, trace, new FileIdGenerator()::next, System::nanoTime);
+            ParsedDocumentCache cache, SectionMatchingService matching, DocumentDiffService differ,
+            TraceRecorder trace, ReviewMetrics metrics) {
+        this(cache, matching, differ, trace, metrics, new FileIdGenerator()::next, System::nanoTime);
     }
 
     DocumentComparisonService(
@@ -49,11 +52,13 @@ public class DocumentComparisonService {
             SectionMatchingService matching,
             DocumentDiffService differ,
             TraceRecorder trace,
+            ReviewMetrics metrics,
             Supplier<String> comparisonIds,
             LongSupplier nanoTime) {
         this.cache = Objects.requireNonNull(cache, "cache");
         this.matching = Objects.requireNonNull(matching, "matching");
         this.differ = Objects.requireNonNull(differ, "differ");
+        this.metrics = metrics;
         this.trace = Objects.requireNonNull(trace, "trace");
         this.comparisonIds = Objects.requireNonNull(comparisonIds, "comparisonIds");
         this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
@@ -66,10 +71,12 @@ public class DocumentComparisonService {
      */
     public ComparisonResult compare(
             String sessionId, String oldFileId, String newFileId, WordAlgorithm algorithm, IgnoreSettings ignore) {
+        return compare(resolve(sessionId, oldFileId, newFileId), algorithm, ignore);
+    }
+
+    public ResolvedInputs resolve(String sessionId, String oldFileId, String newFileId) {
         Objects.requireNonNull(oldFileId, "oldFileId");
         Objects.requireNonNull(newFileId, "newFileId");
-        Objects.requireNonNull(algorithm, "algorithm");
-        Objects.requireNonNull(ignore, "ignore");
 
         // Both lookups run so an available input's idle timer is refreshed even if the other failed.
         Optional<ParsedDocumentCache.Entry> original = cache.find(sessionId, oldFileId);
@@ -85,6 +92,16 @@ public class DocumentComparisonService {
             throw new InputsUnavailableException(unavailable);
         }
 
+        return new ResolvedInputs(sessionId, original.orElseThrow(), revised.orElseThrow());
+    }
+
+    public record ResolvedInputs(String sessionId, ParsedDocumentCache.Entry original, ParsedDocumentCache.Entry revised) {}
+
+    public ComparisonResult compare(ResolvedInputs inputs, WordAlgorithm algorithm, IgnoreSettings ignore) {
+        Objects.requireNonNull(algorithm, "algorithm");
+        Objects.requireNonNull(ignore, "ignore");
+        String oldFileId = inputs.original().fileId();
+        String newFileId = inputs.revised().fileId();
         String comparisonId = comparisonIds.get();
         TraceKey key = TraceKey.comparison(comparisonId);
         long start = nanoTime.getAsLong();
@@ -95,15 +112,16 @@ public class DocumentComparisonService {
 
         ComparisonStage stage = ComparisonStage.EXTRACTION;
         try {
-            ParsedDocument a = original.get().document();
-            ParsedDocument b = revised.get().document();
+            ParsedDocument a = inputs.original().document();
+            ParsedDocument b = inputs.revised().document();
             trace.append(TraceEventType.SECTIONS_EXTRACTED, key, SectionsExtractedPayload.of(a, b));
 
             stage = ComparisonStage.MATCHING;
-            SectionMatching pairing = matching.match(comparisonId, a, b);
+            SectionMatching pairing = matching.match(comparisonId, inputs.sessionId(), oldFileId, newFileId, a, b);
 
             stage = ComparisonStage.DIFF;
-            UnifiedDiff diff = differ.diff(comparisonId, a, b, pairing, algorithm, ignore);
+            UnifiedDiff diff = metrics.time(ReviewMetrics.Stage.diff, algorithm,
+                    () -> differ.diff(comparisonId, a, b, pairing, algorithm, ignore));
 
             trace.append(
                     TraceEventType.COMPARISON_COMPLETED, key, ComparisonCompletedPayload.of(elapsedMicros(start), diff));

@@ -12,6 +12,7 @@ export default defineConfig({
     proxy: {
       '/upload': backend,
       '/compare': backend,
+      '/comparisons': backend,
       '/v3/api-docs': backend,
       '/swagger-ui': backend,
     },

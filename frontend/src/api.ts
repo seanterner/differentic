@@ -1,4 +1,4 @@
-// Client for the phase 6 API. See design.md: Upload HTTP contract and Comparison HTTP contract.
+// Workspace client for uploads and paged comparisons.
 
 export type Algorithm = 'MYERS' | 'LCS'
 
@@ -25,21 +25,24 @@ export interface UploadResponse {
   warnings: UploadWarning[]
 }
 
-export type DiffSegment =
+export type DiffSegment = { index: number } & (
   | { type: 'EQUAL' | 'REMOVED' | 'ADDED'; text: string }
   | { type: 'SUPPRESSED'; originalText: string; revisedText: string; ignored: IgnoreCategory[] }
+)
 
-export interface UnifiedBlock {
+export interface BlockPart {
   id: string
   kind: 'HEADING' | 'PARAGRAPH'
   change: ChangeType
   originalParagraphId?: string
   revisedParagraphId?: string
   coarsened: boolean
+  partIndex: number
+  lastPart: boolean
   segments: DiffSegment[]
 }
 
-export interface UnifiedSection {
+export interface PageSection {
   id: string
   change: ChangeType
   moved: boolean
@@ -50,24 +53,50 @@ export interface UnifiedSection {
   revisedSectionId?: string
   revisedIndex?: number
   revisedLevel?: number
-  heading?: UnifiedBlock
-  blocks: UnifiedBlock[]
+  label: string
+  continuedBefore: boolean
+  continuedAfter: boolean
+  items: BlockPart[]
 }
 
-export interface CompareRequest {
-  oldFileId: string
-  newFileId: string
+export interface ComparisonSettings {
   algorithm: Algorithm
   ignore: IgnoreOptions
 }
 
-export interface CompareResponse {
+export interface CompareRequest extends ComparisonSettings {
+  oldFileId: string
+  newFileId: string
+}
+
+export interface ResultSummary {
+  modified: number
+  added: number
+  removed: number
+  moved: number
+  ignored: number
+  coarsened: number
+}
+
+export interface ReviewAnchor {
+  sectionId: string
+  blockId: string | null
+  partIndex: number
+}
+
+export interface ComparisonPage {
+  position: number
+  totalPages: number
+  previousCursor: string | null
+  nextCursor: string | null
+  sections: PageSection[]
+}
+
+export interface CompareResponse extends CompareRequest {
   comparisonId: string
-  oldFileId: string
-  newFileId: string
-  algorithm: Algorithm
-  ignore: IgnoreOptions
-  sections: UnifiedSection[]
+  summary: ResultSummary
+  firstChange: ReviewAnchor | null
+  page: ComparisonPage
 }
 
 export type UnavailableField = 'oldFileId' | 'newFileId'
@@ -89,6 +118,10 @@ export class ApiError extends Error {
 
   get isFileUnavailable(): boolean {
     return this.status === 404 && this.code === 'FILE_UNAVAILABLE'
+  }
+
+  get isResultUnavailable(): boolean {
+    return this.status === 404 && this.code === 'RESULT_UNAVAILABLE'
   }
 }
 
@@ -127,11 +160,18 @@ export async function uploadFile(file: File): Promise<UploadResponse> {
   return response.json()
 }
 
-export async function compare(request: CompareRequest): Promise<CompareResponse> {
-  const response = await send('/compare', {
+export async function compare(request: CompareRequest, signal: AbortSignal): Promise<CompareResponse> {
+  const response = await send('/comparisons', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(request),
+    signal,
   })
+  return response.json()
+}
+
+export async function readPage(comparisonId: string, cursor: string, signal: AbortSignal): Promise<ComparisonPage> {
+  const params = new URLSearchParams({ cursor })
+  const response = await send(`/comparisons/${encodeURIComponent(comparisonId)}/pages?${params}`, { signal })
   return response.json()
 }

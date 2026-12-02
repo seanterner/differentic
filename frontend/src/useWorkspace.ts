@@ -2,8 +2,11 @@ import { useCallback, useRef, useState } from 'react'
 import {
   ApiError,
   compare,
+  readPage,
   uploadFile,
   type Algorithm,
+  type ComparisonPage,
+  type ComparisonSettings,
   type CompareResponse,
   type IgnoreOptions,
   type UnavailableField,
@@ -27,6 +30,25 @@ export type Selections = Record<Side, Selection | null>
 export const DEFAULT_IGNORE: IgnoreOptions = { whitespace: false, case: false, punctuation: false, numbering: false }
 
 const FIELD_SIDE: Record<UnavailableField, Side> = { oldFileId: 'original', newFileId: 'revised' }
+const PAGE_CACHE_SIZE = 4
+
+interface ReviewPage {
+  id: number
+  response: CompareResponse
+  page: ComparisonPage
+  run: number | null
+}
+
+interface PageRead {
+  cursor: string
+  controller: AbortController
+  promise: Promise<ComparisonPage>
+}
+
+interface PageFailure {
+  message: string
+  cursor: string | null
+}
 
 /** Marks a failed upload; its message is shown beside the file, not in the comparison banner. */
 class UploadFailed extends Error {}
@@ -46,9 +68,17 @@ export function useWorkspace() {
   const [selections, selectionsRef, setSelections] = useLatest<Selections>({ original: null, revised: null })
   const [algorithm, algorithmRef, setAlgorithmState] = useLatest<Algorithm>('MYERS')
   const [ignore, ignoreRef, setIgnoreState] = useLatest<IgnoreOptions>(DEFAULT_IGNORE)
-  const [result, setResult] = useState<CompareResponse | null>(null)
+  const [submitted, setSubmitted] = useState<ComparisonSettings | null>(null)
+  const [review, reviewRef, setReview] = useLatest<ReviewPage | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [pageLoading, setPageLoading] = useState(false)
+  const [pageFailure, setPageFailure] = useState<PageFailure | null>(null)
+
+  const activeRun = useRef<{ id: number; controller: AbortController; startedAt: number } | null>(null)
+  const viewCounter = useRef(0)
+  const pageCache = useRef(new Map<string, ComparisonPage>())
+  const pageRead = useRef<PageRead | null>(null)
 
   // One in-flight upload per side, shared by every caller that needs that side's ID.
   const inflight = useRef<Record<Side, { file: File; promise: Promise<string> } | null>>({
@@ -61,7 +91,94 @@ export function useWorkspace() {
   const uploadQueue = useRef<Promise<unknown>>(Promise.resolve())
   // Each user action gets a run number; only the latest run may update the screen.
   const runCounter = useRef(0)
-  const comparisonStarted = useRef(false)
+
+  const stopPageRead = useCallback(() => {
+    pageRead.current?.controller.abort()
+    pageRead.current = null
+    setPageLoading(false)
+  }, [])
+
+  const cachePage = useCallback((cursor: string, page: ComparisonPage) => {
+    const cache = pageCache.current
+    cache.delete(cursor)
+    cache.set(cursor, page)
+    const oldest = cache.keys().next().value
+    if (cache.size > PAGE_CACHE_SIZE && oldest !== undefined) cache.delete(oldest)
+  }, [])
+
+  const requestPage = useCallback((view: ReviewPage, cursor: string): PageRead => {
+    const previous = pageRead.current
+    if (previous?.cursor === cursor) return previous
+    previous?.controller.abort()
+    const controller = new AbortController()
+    const promise = readPage(view.response.comparisonId, cursor, controller.signal)
+      .then((page) => {
+        if (!controller.signal.aborted && reviewRef.current === view) {
+          // The neighbor's cursor to the current page lets us cache the initial POST page as well.
+          const back = page.position > view.page.position ? page.previousCursor : page.nextCursor
+          if (back !== null) cachePage(back, view.page)
+          cachePage(cursor, page)
+        }
+        return page
+      })
+      .finally(() => {
+        if (pageRead.current?.controller === controller) pageRead.current = null
+      })
+    const request = { cursor, controller, promise }
+    pageRead.current = request
+    return request
+  }, [cachePage, reviewRef])
+
+  const goToPage = useCallback(async (cursor: string) => {
+    const view = reviewRef.current
+    if (!view || activeRun.current) return
+    setPageFailure(null)
+    const showPage = (page: ComparisonPage) => {
+      setReview({ ...view, id: ++viewCounter.current, page, run: null })
+    }
+    const cached = pageCache.current.get(cursor)
+    if (cached) {
+      stopPageRead()
+      cachePage(cursor, cached)
+      showPage(cached)
+      return
+    }
+    const request = requestPage(view, cursor)
+    const current = () => !request.controller.signal.aborted && reviewRef.current === view && !activeRun.current
+    setPageLoading(true)
+    try {
+      const page = await request.promise
+      if (!current()) return
+      setPageLoading(false)
+      showPage(page)
+    } catch (cause) {
+      if (!current()) return
+      setPageLoading(false)
+      if (cause instanceof ApiError && cause.isResultUnavailable) {
+        pageCache.current.clear()
+        setPageFailure({ message: 'This comparison is no longer available. Click Compare to rebuild it using the selected files.', cursor: null })
+      } else {
+        const detail = cause instanceof Error ? cause.message : 'Please try again.'
+        setPageFailure({ message: `Could not load the page. ${detail}`, cursor })
+      }
+    }
+  }, [cachePage, requestPage, reviewRef, setReview, stopPageRead])
+
+  const reviewReady = useCallback((id: number) => {
+    const view = reviewRef.current
+    if (!view || view.id !== id) return
+    const run = activeRun.current
+    if (run) {
+      if (view.run !== run.id) return
+      performance.measure('differentic.review', { start: run.startedAt })
+      activeRun.current = null
+      setBusy(false)
+    }
+    const next = view.page.nextCursor
+    if (next !== null && !pageCache.current.has(next)) {
+      void requestPage(view, next).promise.catch(() => undefined)
+    }
+  }, [requestPage, reviewRef])
 
   const updateSelection = useCallback(
     (side: Side, file: File, patch: Partial<Selection>) => {
@@ -147,90 +264,100 @@ export function useWorkspace() {
   )
 
   const runCompare = useCallback(
-    async (nextAlgorithm: Algorithm, nextIgnore: IgnoreOptions) => {
+    async (settings: ComparisonSettings) => {
       const run = ++runCounter.current
       const current = () => run === runCounter.current
-      comparisonStarted.current = true
+      activeRun.current?.controller.abort()
+      const controller = new AbortController()
+      activeRun.current = { id: run, controller, startedAt: performance.now() }
+      stopPageRead()
+      setPageFailure(null)
+      setSubmitted(settings)
       setBusy(true)
       setError(null)
+      let rendering = false
       try {
         const [oldFileId, newFileId] = await Promise.all([ensureId('original'), ensureId('revised')])
         if (!current()) return
         const ids: Record<UnavailableField, string> = { oldFileId, newFileId }
         let response: CompareResponse
         try {
-          response = await compare({ ...ids, algorithm: nextAlgorithm, ignore: nextIgnore })
+          response = await compare({ ...ids, ...settings }, controller.signal)
         } catch (cause) {
           if (!(cause instanceof ApiError && cause.isFileUnavailable) || !current()) throw cause
           // Expiry recovery: re-upload only the named selections, keep the other ID, and retry once
           // with the failed request's settings. Stale IDs are dropped first so an overlapping run
           // waits for the replacements instead of sending them again.
           const fields = (['oldFileId', 'newFileId'] as const).filter((field) => cause.unavailable.includes(field))
+          if (fields.length === 0) throw cause
           for (const field of fields) markUnavailable(FIELD_SIDE[field], ids[field])
           // One side at a time, so a failed upload stops recovery before the next one is sent.
           for (const field of fields) {
             ids[field] = await refreshId(FIELD_SIDE[field], ids[field])
             if (!current()) return
           }
-          response = await compare({ ...ids, algorithm: nextAlgorithm, ignore: nextIgnore })
+          response = await compare({ ...ids, ...settings }, controller.signal)
         }
         if (!current()) return
         // Discard a response that no longer matches the current selection.
         const selected = selectionsRef.current
         if (response.oldFileId !== selected.original?.fileId || response.newFileId !== selected.revised?.fileId) return
-        setResult(response)
+        pageCache.current.clear()
+        setReview({ id: ++viewCounter.current, response, page: response.page, run })
+        rendering = true
       } catch (cause) {
         if (!current()) return
         if (!(cause instanceof UploadFailed)) {
           setError(cause instanceof Error ? cause.message : 'The comparison failed.')
         }
       } finally {
-        if (current()) setBusy(false)
+        if (current() && !rendering) {
+          activeRun.current = null
+          setBusy(false)
+        }
       }
     },
-    [ensureId, markUnavailable, refreshId, selectionsRef, setResult],
+    [ensureId, markUnavailable, refreshId, selectionsRef, setReview, stopPageRead],
   )
 
   const selectFile = useCallback(
     (side: Side, file: File) => {
       runCounter.current++ // A new selection invalidates any comparison in flight.
-      comparisonStarted.current = false
+      activeRun.current?.controller.abort()
+      activeRun.current = null
+      stopPageRead()
+      pageCache.current.clear()
+      setPageFailure(null)
+      setSubmitted(null)
       setBusy(false)
       setError(null)
-      setResult(null)
+      setReview(null)
       setSelections((prev) => ({ ...prev, [side]: { file, uploading: true, warnings: [] } }))
       startUpload(side, file).catch(() => {
         // The error is shown beside the file.
       })
     },
-    [setResult, setSelections, startUpload],
+    [setReview, setSelections, startUpload, stopPageRead],
   )
 
   const runCurrent = useCallback(
-    () => runCompare(algorithmRef.current, ignoreRef.current),
+    () => runCompare({ algorithm: algorithmRef.current, ignore: ignoreRef.current }),
     [algorithmRef, ignoreRef, runCompare],
-  )
-
-  // Once Compare has been clicked for these files, setting changes supersede the current run.
-  const setAlgorithm = useCallback(
-    (next: Algorithm) => {
-      if (next === algorithmRef.current) return
-      setAlgorithmState(next)
-      if (comparisonStarted.current) void runCompare(next, ignoreRef.current)
-    },
-    [algorithmRef, ignoreRef, runCompare, setAlgorithmState],
   )
 
   const setIgnore = useCallback(
     (key: keyof IgnoreOptions, value: boolean) => {
-      const next = { ...ignoreRef.current, [key]: value }
-      setIgnoreState(next)
-      if (comparisonStarted.current) void runCompare(algorithmRef.current, next)
+      setIgnoreState((previous) => ({ ...previous, [key]: value }))
     },
-    [algorithmRef, ignoreRef, runCompare, setIgnoreState],
+    [setIgnoreState],
   )
 
   const ready = selections.original !== null && selections.revised !== null
+  const canApply = ready && submitted !== null && (submitted.algorithm !== algorithm ||
+    (Object.keys(ignore) as (keyof IgnoreOptions)[]).some((key) => submitted.ignore[key] !== ignore[key]))
 
-  return { selections, algorithm, ignore, result, busy, error, ready, selectFile, compare: runCurrent, setAlgorithm, setIgnore }
+  return {
+    selections, algorithm, ignore, review, busy, error, ready, canApply, pageLoading, pageFailure,
+    selectFile, compare: runCurrent, setAlgorithm: setAlgorithmState, setIgnore, goToPage, reviewReady,
+  }
 }

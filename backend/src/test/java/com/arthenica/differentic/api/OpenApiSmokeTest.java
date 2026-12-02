@@ -20,7 +20,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** The generated OpenAPI document describes both routes and the schemas the browser client uses. */
+/** The generated OpenAPI document describes the routes and the schemas the browser client uses. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class OpenApiSmokeTest {
 
@@ -42,9 +42,9 @@ class OpenApiSmokeTest {
     }
 
     @Test
-    void documentsExactlyTheTwoRoutes() {
+    void documentsUploadFullAndPagedRoutes() {
         assertThat(api.get("openapi").asString()).startsWith("3.");
-        assertThat(names(api.get("paths"))).containsExactlyInAnyOrder("/upload", "/compare");
+        assertThat(names(api.get("paths"))).containsExactlyInAnyOrder("/upload", "/compare", "/comparisons", "/comparisons/{comparisonId}/pages");
         assertThat(names(api.get("paths").get("/upload"))).containsExactly("post");
         assertThat(names(api.get("paths").get("/compare"))).containsExactly("post");
     }
@@ -127,6 +127,44 @@ class OpenApiSmokeTest {
             assertThat(ref(responses.get(status).get("content").get("application/problem+json")))
                     .isEqualTo(SCHEMAS + "ApiProblem");
         }
+    }
+
+    @Test
+    void pagedResultSchemasAndProblems() {
+        JsonNode create = api.at("/paths/~1comparisons/post");
+        assertThat(ref(create.at("/requestBody/content/application~1json"))).isEqualTo(SCHEMAS + "CompareRequest");
+        JsonNode responses = create.get("responses");
+        assertThat(names(responses)).containsExactlyInAnyOrder("200", "400", "404", "415", "500", "503");
+        assertThat(ref(responses.at("/200/content/application~1json"))).isEqualTo(SCHEMAS + "PagedComparison");
+        for (String status : List.of("400", "404", "415", "500")) {
+            assertThat(ref(responses.get(status).at("/content/application~1problem+json"))).isEqualTo(SCHEMAS + "ApiProblem");
+        }
+        assertThat(responses.at("/503/description").asString()).contains("RESULT_CAPACITY_EXCEEDED");
+        assertThat(ref(responses.at("/503/content/application~1problem+json"))).isEqualTo(SCHEMAS + "PageProblem");
+        assertThat(names(schema("PagedComparison").get("properties"))).containsExactlyInAnyOrder(
+                "comparisonId", "oldFileId", "newFileId", "algorithm", "ignore", "summary", "firstChange", "page");
+        assertThat(names(schema("ReviewSummary").get("properties"))).containsExactlyInAnyOrder(
+                "modified", "added", "removed", "moved", "ignored", "coarsened");
+        assertThat(names(schema("ReviewAnchor").get("properties"))).containsExactlyInAnyOrder("sectionId", "blockId", "partIndex");
+
+        JsonNode read = api.at("/paths/~1comparisons~1{comparisonId}~1pages/get");
+        assertThat(read.get("parameters")).anyMatch(p -> p.get("name").asString().equals("cursor")
+                && p.get("in").asString().equals("query") && !p.path("required").asBoolean(false));
+        assertThat(ref(read.at("/responses/200/content/application~1json"))).isEqualTo(SCHEMAS + "ComparisonPage");
+        assertThat(names(read.get("responses"))).containsExactlyInAnyOrder("200", "400", "404");
+        assertThat(read.at("/responses/400/description").asString()).contains("INVALID_PAGE_CURSOR");
+        assertThat(read.at("/responses/404/description").asString()).contains("RESULT_UNAVAILABLE");
+        assertThat(texts(schema("PageProblem").at("/properties/code/enum"))).containsExactlyInAnyOrder(
+                "INVALID_PAGE_CURSOR", "RESULT_UNAVAILABLE", "RESULT_CAPACITY_EXCEEDED");
+        assertThat(texts(schema("ComparisonPage").get("required"))).containsExactlyInAnyOrder(
+                "position", "totalPages", "previousCursor", "nextCursor", "sections");
+        assertThat(names(schema("ComparisonPage").get("properties"))).containsExactlyInAnyOrder(
+                "position", "totalPages", "previousCursor", "nextCursor", "sections");
+        assertThat(names(schema("PageSection").get("properties"))).contains(
+                "continuedBefore", "continuedAfter", "items", "label", "id", "change");
+        assertThat(names(schema("PageItem").get("properties"))).contains("id", "partIndex", "lastPart", "segments");
+        assertThat(names(schema("PageSegment").get("properties"))).containsExactlyInAnyOrder(
+                "index", "type", "text", "originalText", "revisedText", "ignored");
     }
 
     @Test

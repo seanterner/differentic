@@ -11,7 +11,7 @@ const REVISED = 'parenthesized-prose-revised.md'
 
 const IGNORE_TOGGLES = ['Whitespace', 'Case', 'Punctuation', 'Heading & list numbering']
 
-const SETTINGS_HINT = 'After you click Compare, settings update the result automatically.'
+const SETTINGS_HINT = 'Compare uses the selected settings. Click Apply to update the result after changing settings.'
 
 /** Light palette from index.css, as computed colours. */
 const LIGHT = {
@@ -48,7 +48,7 @@ function fileLine(page: Page, side: Side) {
  * Holds the next request to `path` until the returned release function is called, then passes it to
  * the server, or answers it with `failure` when given. Later requests are not held.
  */
-async function holdNext(page: Page, path: '/upload' | '/compare', failure?: { status: number; body: object }): Promise<() => void> {
+async function holdNext(page: Page, path: '/upload' | '/comparisons', failure?: { status: number; body: object }): Promise<() => void> {
   let release!: () => void
   const gate = new Promise<void>((done) => (release = done))
   await page.route(
@@ -166,6 +166,7 @@ test.describe('settings', () => {
     for (const label of IGNORE_TOGGLES) {
       await expect(page.getByLabel(label, { exact: true })).not.toBeChecked()
     }
+    await expect(workspace.applyButton()).toBeDisabled()
     // The selector sits above the result area.
     const groupingBox = await grouping.boundingBox()
     const resultBox = await page.locator('.result').boundingBox()
@@ -176,14 +177,15 @@ test.describe('settings', () => {
     await workspace.select('original', ORIGINAL)
     await workspace.select('revised', REVISED)
     await workspace.compare()
-    await workspace.comparing(() => workspace.setAlgorithm('Longest Sequence'))
+    await workspace.setAlgorithm('Longest Sequence')
+    await workspace.apply()
     await api.settled()
     const compares = api.compares()
     expect(compares.map((call) => (call.body as { algorithm: string }).algorithm)).toEqual(['MYERS', 'LCS'])
     expect(compares.every((call) => call.status === 200)).toBe(true)
   })
 
-  test('the settings explain automatic updates', async ({ page, workspace }) => {
+  test('the settings explain Compare and Apply', async ({ page, workspace }) => {
     const hint = page.locator('#comparison-settings-hint')
     await expect(hint).toHaveText(SETTINGS_HINT)
     const settings = page.getByRole('region', { name: 'Comparison settings', exact: true })
@@ -271,7 +273,7 @@ test.describe('result area status', () => {
     await workspace.select('revised', REVISED)
     await expect(placeholder).toHaveText('Press Compare to see the differences.')
 
-    const release = await holdNext(page, '/compare')
+    const release = await holdNext(page, '/comparisons')
     await workspace.compareButton().click()
     await expect(placeholder).toHaveText('Comparing files…')
     release()
@@ -287,7 +289,7 @@ test.describe('result area status', () => {
     await expect(result).toHaveAttribute('aria-busy', 'false')
 
     // First comparison: no result on screen yet.
-    let release = await holdNext(page, '/compare')
+    let release = await holdNext(page, '/comparisons')
     await workspace.compareButton().click()
     await expect(result).toHaveAttribute('aria-busy', 'true')
     await expect(page.locator(PLACEHOLDER)).toHaveText('Comparing files…')
@@ -297,9 +299,10 @@ test.describe('result area status', () => {
     const first = await workspace.shownComparisonId()
     expect(first).toBeTruthy()
 
-    // Second comparison: the earlier result stays on screen while the area is marked busy.
-    release = await holdNext(page, '/compare')
-    await workspace.compareButton().click()
+    // Apply keeps the earlier result on screen while the area is marked busy.
+    release = await holdNext(page, '/comparisons')
+    await workspace.setIgnore('Case', true)
+    await workspace.applyButton().click()
     await expect(result).toHaveAttribute('aria-busy', 'true')
     await expect(workspace.summary()).toBeVisible()
     expect(await workspace.shownComparisonId()).toBe(first)
@@ -314,7 +317,7 @@ test.describe('result area status', () => {
     await workspace.select('original', ORIGINAL)
     await workspace.select('revised', REVISED)
 
-    const release = await holdNext(page, '/compare', {
+    const release = await holdNext(page, '/comparisons', {
       status: 500,
       body: { status: 500, code: 'COMPARISON_FAILED', title: 'Comparison failed', detail: 'The comparison failed.' },
     })

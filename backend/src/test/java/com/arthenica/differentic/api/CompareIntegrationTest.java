@@ -3,6 +3,8 @@ package com.arthenica.differentic.api;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.arthenica.differentic.trace.TraceProperties;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.CookieManager;
@@ -20,6 +22,7 @@ import java.sql.ResultSet;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.zip.GZIPInputStream;
 import java.util.stream.Stream;
 import java.util.stream.StreamSupport;
 import org.junit.jupiter.api.Test;
@@ -79,6 +82,55 @@ class CompareIntegrationTest {
 
     @Autowired
     TraceProperties traceProperties;
+
+    @Autowired
+    MeterRegistry metrics;
+
+    @Test
+    void negotiatesCompressionAndCountsUncompressedJsonAcrossSessions() throws Exception {
+        String input = "# Confidential heading\n\n" + "confidential words ".repeat(300);
+        for (String encoding : List.of("identity", "gzip")) {
+            HttpClient client = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
+            String a = upload(client, "private-name.md", input);
+            String b = upload(client, "private-revised.md", input + "changed");
+            String json = request(a, b, "MYERS", NUMBERING_ONLY);
+            var size = metrics.find("differentic.response.bytes").tags("route", "/compare", "outcome", "success").summary();
+            double before = size == null ? 0 : size.totalAmount();
+            var response = client.send(HttpRequest.newBuilder(uri("/compare"))
+                    .header("Content-Type", "application/json").header("Accept-Encoding", encoding)
+                    .POST(HttpRequest.BodyPublishers.ofString(json)).build(), HttpResponse.BodyHandlers.ofByteArray());
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(response.headers().firstValue("Content-Encoding").orElse("identity")).isEqualTo(encoding);
+            byte[] decoded = response.body();
+            if ("gzip".equals(encoding)) {
+                try (var gzip = new GZIPInputStream(new ByteArrayInputStream(decoded))) {
+                    decoded = gzip.readAllBytes();
+                }
+                assertThat(response.body().length).isLessThan(decoded.length);
+            }
+            assertThat(metrics.get("differentic.response.bytes").tags("route", "/compare", "outcome", "success")
+                    .summary().totalAmount() - before).isEqualTo(decoded.length);
+            JsonNode result = JSON.readTree(decoded);
+            JsonNode identity = JSON.readTree(compare(client, json).body());
+            for (String field : List.of("sections", "ignore", "oldFileId", "newFileId", "algorithm")) {
+                assertThat(result.get(field)).isEqualTo(identity.get(field));
+            }
+            assertThat(compare(client, "{}").statusCode()).isEqualTo(400);
+        }
+        for (String route : List.of("/upload", "/compare")) {
+            assertThat(metrics.get("http.server.requests").tags("uri", route, "status", "200").timer().count()).isPositive();
+        }
+        assertThat(metrics.get("http.server.requests").tags("uri", "/compare", "status", "400").timer().count()).isPositive();
+        assertThat(metrics.get("differentic.input.bytes").summary().max()).isGreaterThan(5000);
+        assertThat(metrics.get("differentic.input.sections").summary().count()).isGreaterThanOrEqualTo(4);
+        for (String stage : List.of("parse", "matching", "diff")) {
+            assertThat(metrics.get("differentic.stage").tags("stage", stage, "outcome", "success").timer().count()).isPositive();
+        }
+        metrics.getMeters().stream().map(meter -> meter.getId())
+                .filter(id -> id.getName().startsWith("differentic."))
+                .flatMap(id -> id.getTags().stream())
+                .forEach(tag -> assertThat(tag.getKey()).isIn("stage", "algorithm", "outcome", "route", "cache", "reuse"));
+    }
 
     /** A browser: one cookie jar, so one session. */
     private final HttpClient browser = HttpClient.newBuilder().cookieHandler(new CookieManager()).build();
@@ -190,6 +242,31 @@ class CompareIntegrationTest {
                 assertThat(rows.getLong("registrations")).isEqualTo(1);
                 assertThat(rows.getLong("joined")).isEqualTo(2);
             }
+        }
+    }
+
+    @Test
+    void changedSettingsReuseMatchingEvidenceAndApplyTheNewDiffSettings() throws Exception {
+        String a = upload(browser, "old.md", "# Title\n\nThe cat sleeps.");
+        String b = upload(browser, "new.md", "# Title\n\nThe CAT sleeps.");
+        JsonNode first = JSON.readTree(compare(browser, request(a, b, "MYERS", "")).body());
+        var counter = metrics.counter("differentic.cache.requests", "cache", "matching", "reuse", "hit");
+        double hits = counter.count();
+        JsonNode second = JSON.readTree(compare(browser, request(a, b, "LCS", ",\"ignore\":{\"case\":true}")).body());
+        assertThat(counter.count()).isEqualTo(hits + 1);
+        assertThat(first.at("/sections/0/change").asString()).isEqualTo("MODIFIED");
+        assertThat(second.at("/sections/0/change").asString()).isEqualTo("UNCHANGED");
+        assertThat(second.get("algorithm").asString()).isEqualTo("LCS");
+        assertThat(second.at("/ignore/case").asBoolean()).isTrue();
+        String firstId = first.get("comparisonId").asString();
+        String secondId = second.get("comparisonId").asString();
+        assertThat(secondId).isNotEqualTo(firstId);
+        for (String event : List.of("section_pair_scored", "section_match_decided")) {
+            var original = comparisonEvents(firstId).stream().filter(e -> event.equals(e.get("event_type").asString()))
+                    .map(e -> e.get("payload")).toList();
+            assertThat(original).isNotEmpty();
+            assertThat(comparisonEvents(secondId).stream().filter(e -> event.equals(e.get("event_type").asString()))
+                    .map(e -> e.get("payload")).toList()).isEqualTo(original);
         }
     }
 

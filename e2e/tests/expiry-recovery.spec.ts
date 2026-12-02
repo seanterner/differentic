@@ -90,9 +90,9 @@ test.describe('after a real server restart', () => {
     await workspace.compare()
     await quiet(page, api)
     const calls = api.calls.slice(mark)
-    const compares = calls.filter((call) => call.path === '/compare')
+    const compares = calls.filter((call) => call.path === '/comparisons')
     const uploads = calls.filter((call) => call.path === '/upload')
-    expect(calls.map((call) => call.path)).toEqual(['/compare', '/upload', '/upload', '/compare'])
+    expect(calls.map((call) => call.path)).toEqual(['/comparisons', '/upload', '/upload', '/comparisons'])
 
     // The initial request names both inputs unavailable.
     const [failed, retry] = compares
@@ -148,7 +148,7 @@ test.describe('after a real server restart', () => {
     await workspace.compare()
     await quiet(page, api)
     const calls = api.calls.slice(mark)
-    expect(calls.map((call) => [call.path, call.status])).toEqual([['/compare', 404], ['/upload', undefined]])
+    expect(calls.map((call) => [call.path, call.status])).toEqual([['/comparisons', 404], ['/upload', undefined]])
     await expect(workspace.fileStatus('original')).toHaveText(' / The server could not be reached.')
     await expect(workspace.errorBanner()).toHaveCount(0)
 
@@ -158,7 +158,7 @@ test.describe('after a real server restart', () => {
     await workspace.compare()
     await quiet(page, api)
     const next = api.calls.slice(retryMark)
-    expect(next.map((call) => [call.path, call.status])).toEqual([['/upload', 200], ['/upload', 200], ['/compare', 200]])
+    expect(next.map((call) => [call.path, call.status])).toEqual([['/upload', 200], ['/upload', 200], ['/comparisons', 200]])
     expectSequential(next[0], next[1])
     const session = sessionId(next[0].setCookie)
     expect(session).toBeDefined()
@@ -174,7 +174,7 @@ test.describe('after a real server restart', () => {
 
     // Hold the automatic retry while the server restarts again, so it really finds no session.
     let compares = 0
-    await page.route('**/compare', async (route) => {
+    await page.route('**/comparisons', async (route) => {
       if (++compares === 2) await server.restart()
       await route.continue()
     })
@@ -182,7 +182,7 @@ test.describe('after a real server restart', () => {
     await workspace.compare()
     await quiet(page, api)
     const calls = api.calls.slice(mark)
-    expect(calls.map((call) => [call.path, call.status])).toEqual([['/compare', 404], ['/upload', 200], ['/upload', 200], ['/compare', 404]])
+    expect(calls.map((call) => [call.path, call.status])).toEqual([['/comparisons', 404], ['/upload', 200], ['/upload', 200], ['/comparisons', 404]])
     const retry = calls[3]
     expect(body(retry)).toEqual({ oldFileId: uploaded(calls[1]).fileId, newFileId: uploaded(calls[2]).fileId, algorithm: 'LCS', ignore: NON_DEFAULT })
     const problem = retry.responseBody as Problem
@@ -211,13 +211,14 @@ test.describe('after a real server restart', () => {
     await workspace.compareButton().click()
     await holding
     await workspace.setIgnore('Whitespace', true)
+    await workspace.applyButton().click()
     release()
     await expect.poll(() => api.compares().length - 1).toBe(2)
     await workspace.idle()
     await quiet(page, api)
 
     const calls = api.calls.slice(mark)
-    expect(calls.map((call) => [call.path, call.status])).toEqual([['/compare', 404], ['/upload', 200], ['/upload', 200], ['/compare', 200]])
+    expect(calls.map((call) => [call.path, call.status])).toEqual([['/comparisons', 404], ['/upload', 200], ['/upload', 200], ['/comparisons', 200]])
     const [failed, first, second, latest] = calls
     expect(body(failed)).toMatchObject({ algorithm: 'LCS', ignore: NON_DEFAULT })
     expectSequential(first, second)
@@ -256,7 +257,7 @@ test.describe('in a live session', () => {
     await workspace.compare()
     await quiet(page, api)
     const calls = api.calls.slice(mark)
-    expect(calls.map((call) => [call.path, call.status])).toEqual([['/compare', 404], ['/upload', 200], ['/compare', 200]])
+    expect(calls.map((call) => [call.path, call.status])).toEqual([['/comparisons', 404], ['/upload', 200], ['/comparisons', 200]])
     const [failed, replacement, retry] = calls
     const settings = { algorithm: 'LCS', ignore: { whitespace: false, case: false, punctuation: true, numbering: false } }
     expect(body(failed)).toEqual({ oldFileId: uploaded(originalUpload).fileId, newFileId: uploaded(revisedUpload).fileId, ...settings })
@@ -282,19 +283,21 @@ test.describe('in a live session', () => {
 
     // A settings change with both IDs valid posts the existing IDs and uploads nothing.
     let mark = api.calls.length
-    await workspace.comparing(() => workspace.setAlgorithm('Longest Sequence'))
+    await workspace.setAlgorithm('Longest Sequence')
+    await workspace.apply()
     await quiet(page, api)
     let calls = api.calls.slice(mark)
-    expect(calls.map((call) => [call.path, call.status])).toEqual([['/compare', 200]])
+    expect(calls.map((call) => [call.path, call.status])).toEqual([['/comparisons', 200]])
     expect(body(calls[0])).toEqual({ ...ids, algorithm: 'LCS', ignore: { whitespace: false, case: false, punctuation: false, numbering: false } })
 
     // Both entries pass the idle timeout while the session stays valid; the next change recovers both.
     await page.waitForTimeout(IDLE_TIMEOUT_MS + 1_500)
     mark = api.calls.length
-    await workspace.comparing(() => workspace.setIgnore('Whitespace', true))
+    await workspace.setIgnore('Whitespace', true)
+    await workspace.apply()
     await quiet(page, api)
     calls = api.calls.slice(mark)
-    expect(calls.map((call) => [call.path, call.status])).toEqual([['/compare', 404], ['/upload', 200], ['/upload', 200], ['/compare', 200]])
+    expect(calls.map((call) => [call.path, call.status])).toEqual([['/comparisons', 404], ['/upload', 200], ['/upload', 200], ['/comparisons', 200]])
     const [failed, first, second, retry] = calls
     const settings = { algorithm: 'LCS', ignore: { whitespace: true, case: false, punctuation: false, numbering: false } }
     expect(body(failed)).toEqual({ ...ids, ...settings })
@@ -313,10 +316,11 @@ test.describe('in a live session', () => {
 
     // The replacements are retained: the next settings change reuses them without uploading.
     mark = api.calls.length
-    await workspace.comparing(() => workspace.setAlgorithm('Shortest Sequence'))
+    await workspace.setAlgorithm('Shortest Sequence')
+    await workspace.apply()
     await quiet(page, api)
     calls = api.calls.slice(mark)
-    expect(calls.map((call) => [call.path, call.status])).toEqual([['/compare', 200]])
+    expect(calls.map((call) => [call.path, call.status])).toEqual([['/comparisons', 200]])
     expect(body(calls[0])).toEqual({ ...replacements, algorithm: 'MYERS', ignore: settings.ignore })
   })
 })

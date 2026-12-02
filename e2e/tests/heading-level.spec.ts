@@ -3,7 +3,15 @@
 import { expect, test } from '../support/fixtures'
 
 interface CompareBody {
-  sections: { id: string; change: string; originalLevel: number; revisedLevel: number; heading?: { change: string; segments: unknown[] } }[]
+  page: {
+    sections: {
+      id: string
+      change: string
+      originalLevel: number
+      revisedLevel: number
+      items: { kind: string; change: string; segments: unknown[] }[]
+    }[]
+  }
 }
 
 test('an empty heading level edit stays visible and counted in both review modes', async ({ page, api, workspace }) => {
@@ -22,8 +30,9 @@ test('an empty heading level edit stays visible and counted in both review modes
     algorithm: 'MYERS',
     ignore: { whitespace: false, case: false, punctuation: false, numbering: true },
   })
-  const [unified] = (request.responseBody as CompareBody).sections
-  expect(unified).toMatchObject({ change: 'MODIFIED', originalLevel: 1, revisedLevel: 2, heading: { change: 'MODIFIED', segments: [] } })
+  const [unified] = (request.responseBody as CompareBody).page.sections
+  expect(unified).toMatchObject({ change: 'MODIFIED', originalLevel: 1, revisedLevel: 2 })
+  expect(unified.items[0]).toMatchObject({ kind: 'HEADING', change: 'MODIFIED', segments: [] })
 
   const summaryText = '1 modified · 0 added · 0 removed · 0 moved · 0 ignored differences'
   const section = workspace.section(unified.id)

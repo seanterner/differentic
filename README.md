@@ -17,6 +17,12 @@ Requirements: JDK 21. Gradle downloads its own Node.js. Running `npm` directly i
 
 The packaged jar serves the React build at `/` and the API on the same origin. It runs as one instance with no application database.
 
+## Review API and measurements
+
+`POST /compare` returns the full diff. The workspace uses `POST /comparisons` and reads retained pages using the cursors in its response. See the [paged response example](docs/paged-comparison.md) and the [packaged benchmark](docs/large-file-review-performance.md).
+
+Actuator records request duration in `http.server.requests`. The `differentic.stage` timer covers parsing, section matching and word diff. Size distributions cover uploaded bytes, parsed section counts and uncompressed comparison response bytes. Cache counters distinguish matching reuse and completed-result reuse. To inspect the registry on a private management listener, run the packaged jar with `--management.server.port=8081 --management.server.address=127.0.0.1 --management.endpoints.web.exposure.include=health,metrics` and open `/actuator/metrics` on port 8081.
+
 ## Trace
 
 The backend appends events to `trace/raw/*.jsonl` under its working directory (`differentic.trace.dir`). It compacts each sealed segment to `trace/parquet/<segment>.parquet` at startup and after rotation. Raw JSONL is never deleted. Query the Parquet output with DuckDB:

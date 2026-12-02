@@ -6,7 +6,7 @@ import type { Page, Request } from '@playwright/test'
 export interface ApiCall {
   method: string
   path: string
-  /** Parsed JSON request body for /compare; the raw body (if any) otherwise. */
+  /** Parsed JSON request body for /comparisons; the raw body (if any) otherwise. */
   body: unknown
   cookie: string | undefined
   status: number | undefined
@@ -50,9 +50,9 @@ export function recordApi(page: Page, origin: string): ApiRecorder {
     const headers = await request.allHeaders()
     const responseHeaders = response ? await response.allHeaders() : {}
     let body: unknown = request.postData() ?? undefined
-    if (url.pathname === '/compare' && typeof body === 'string') body = JSON.parse(body)
+    if (url.pathname === '/comparisons' && typeof body === 'string') body = JSON.parse(body)
     let responseBody: unknown
-    if (response && (url.pathname === '/upload' || url.pathname === '/compare')) {
+    if (response && (url.pathname === '/upload' || url.pathname === '/comparisons')) {
       try {
         responseBody = await response.json()
       } catch {
@@ -82,7 +82,7 @@ export function recordApi(page: Page, origin: string): ApiRecorder {
   return {
     calls,
     uploads: () => calls.filter((call) => call.method === 'POST' && call.path === '/upload'),
-    compares: () => calls.filter((call) => call.method === 'POST' && call.path === '/compare'),
+    compares: () => calls.filter((call) => call.method === 'POST' && call.path === '/comparisons'),
     async settled() {
       while (pending.size > 0) await Promise.all([...pending])
     },

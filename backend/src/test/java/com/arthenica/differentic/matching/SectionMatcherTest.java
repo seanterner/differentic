@@ -12,6 +12,7 @@ import com.arthenica.differentic.matching.MatchDecision.TieBreak;
 import com.arthenica.differentic.matching.MatchDecision.UnmatchedReason;
 import com.arthenica.differentic.matching.PairEvidence.BodyEvidence;
 import com.arthenica.differentic.matching.PairEvidence.Eligibility;
+import com.arthenica.differentic.metrics.ReviewMetrics;
 import com.arthenica.differentic.trace.TraceRecorder;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Executable;
@@ -333,7 +334,8 @@ class SectionMatcherTest {
         // change normalised inputs or pairing evidence.
         Set<Class<?>> allowed = Set.of(
                 ParsedDocument.class, String.class, MatchingProperties.class, TraceRecorder.class,
-                SectionMatcher.class, double.class, List.class, java.util.Set.class, int.class);
+                SectionMatcher.class, MatchingOutcomeCache.class, ReviewMetrics.class,
+                double.class, List.class, java.util.Set.class, int.class);
         List<Executable> entryPoints = new ArrayList<>();
         for (Class<?> type : List.of(SectionMatcher.class, SectionMatchingService.class, MatchingText.class)) {
             for (Constructor<?> constructor : type.getConstructors()) {

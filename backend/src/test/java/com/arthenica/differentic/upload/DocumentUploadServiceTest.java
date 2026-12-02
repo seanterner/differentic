@@ -4,6 +4,8 @@ import static com.arthenica.differentic.fixtures.DocumentFixtures.bytes;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.arthenica.differentic.metrics.ReviewMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import com.arthenica.differentic.document.DocumentParser;
 import com.arthenica.differentic.fixtures.DocumentFixtures;
 import com.arthenica.differentic.fixtures.DocumentFixtures.Fixture;
@@ -53,7 +55,8 @@ class DocumentUploadServiceTest {
                 cache,
                 trace,
                 new FileIdGenerator(),
-                new UploadProperties(DataSize.ofMegabytes(5), new UploadProperties.Cache(Duration.ofMinutes(30), DataSize.ofMegabytes(256))));
+                new UploadProperties(DataSize.ofMegabytes(5), new UploadProperties.Cache(Duration.ofMinutes(30), DataSize.ofMegabytes(256))),
+                new ReviewMetrics(new SimpleMeterRegistry()));
     }
 
     @AfterEach
