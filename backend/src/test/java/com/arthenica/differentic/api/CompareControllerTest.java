@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -29,8 +30,10 @@ import com.arthenica.differentic.diff.UnifiedSection;
 import com.arthenica.differentic.diff.WordAlgorithm;
 import com.arthenica.differentic.upload.DocumentUploadService;
 import java.util.List;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -231,6 +234,68 @@ class CompareControllerTest {
     void invalidRequestsAreRejectedBeforeAnyLookup(String body) throws Exception {
         mvc.perform(compare(body)).andExpect(problem(400, "INVALID_REQUEST"));
         verifyNoInteractions(comparisons);
+    }
+
+    /**
+     * Wrong JSON token types for every recognised field. Ordinary binding would coerce most of these
+     * (a number to a String ID, {@code "true"} or {@code 1} to a Boolean), so each must be rejected by
+     * the compare-scoped strict binding before the comparison service is touched.
+     */
+    static Stream<String> wrongJsonTypes() {
+        Stream<String> ids = Stream.of(
+                "{\"oldFileId\":123,\"newFileId\":\"F2\"}",
+                "{\"oldFileId\":1.5,\"newFileId\":\"F2\"}",
+                "{\"oldFileId\":true,\"newFileId\":\"F2\"}",
+                "{\"oldFileId\":false,\"newFileId\":\"F2\"}",
+                "{\"oldFileId\":[\"F1\"],\"newFileId\":\"F2\"}",
+                "{\"oldFileId\":\"F1\",\"newFileId\":456}",
+                "{\"oldFileId\":\"F1\",\"newFileId\":true}",
+                "{\"oldFileId\":\"F1\",\"newFileId\":{\"id\":\"F2\"}}");
+        Stream<String> algorithms = Stream.of("1", "0", "true", "false", "[\"LCS\"]", "{\"name\":\"LCS\"}")
+                .map(value -> "{\"oldFileId\":\"F1\",\"newFileId\":\"F2\",\"algorithm\":" + value + "}");
+        Stream<String> ignores = Stream.of("true", "false", "1", "0", "\"true\"", "\"\"", "\"CASE\"")
+                .map(value -> "{\"oldFileId\":\"F1\",\"newFileId\":\"F2\",\"ignore\":" + value + "}");
+        Stream<String> flags = Stream.of("whitespace", "case", "punctuation", "numbering")
+                .flatMap(flag -> Stream.of("\"true\"", "\"false\"", "1", "0", "\"\"", "[true]", "{}")
+                        .map(value -> "{\"oldFileId\":\"F1\",\"newFileId\":\"F2\",\"ignore\":{\"" + flag + "\":" + value + "}}"));
+        // A wrong type elsewhere wins over an unsupported algorithm string.
+        Stream<String> precedence = Stream.of(
+                "{\"oldFileId\":\"F1\",\"newFileId\":\"F2\",\"algorithm\":\"HISTOGRAM\",\"ignore\":{\"case\":1}}",
+                "{\"oldFileId\":7,\"newFileId\":\"F2\",\"algorithm\":\"HISTOGRAM\"}");
+        return Stream.of(ids, algorithms, ignores, flags, precedence).flatMap(s -> s);
+    }
+
+    @ParameterizedTest
+    @MethodSource("wrongJsonTypes")
+    void wrongJsonTypesAreRejectedBeforeAnyLookup(String body) throws Exception {
+        mvc.perform(compare(body))
+                .andExpect(problem(400, "INVALID_REQUEST"))
+                .andExpect(jsonPath("$.comparisonId").doesNotExist());
+        verifyNoInteractions(comparisons);
+    }
+
+    @Test
+    void explicitFalseAndNullFlagsAreKeptApart() throws Exception {
+        when(comparisons.compare(any(), any(), any(), any(), any())).thenReturn(result(WordAlgorithm.MYERS, List.of()));
+
+        mvc.perform(compare("{\"oldFileId\":\"F1\",\"newFileId\":\"F2\",\"algorithm\":\"MYERS\",\"ignore\":"
+                        + "{\"whitespace\":false,\"case\":null,\"numbering\":true,\"extra\":\"x\"},\"other\":[1]}"))
+                .andExpect(status().isOk());
+
+        verify(comparisons).compare(
+                session.getId(), "F1", "F2", WordAlgorithm.MYERS, IgnoreSettings.of(IgnoreCategory.NUMBERING));
+    }
+
+    @Test
+    void anEmptyIgnoreObjectAndANullIgnoreBothMeanNothingIgnored() throws Exception {
+        when(comparisons.compare(any(), any(), any(), any(), any())).thenReturn(result(WordAlgorithm.LCS, List.of()));
+
+        mvc.perform(compare("{\"oldFileId\":\"F1\",\"newFileId\":\"F2\",\"algorithm\":\"LCS\",\"ignore\":{}}"))
+                .andExpect(status().isOk());
+        mvc.perform(compare("{\"oldFileId\":\"F1\",\"newFileId\":\"F2\",\"algorithm\":\"LCS\",\"ignore\":null}"))
+                .andExpect(status().isOk());
+
+        verify(comparisons, times(2)).compare(session.getId(), "F1", "F2", WordAlgorithm.LCS, IgnoreSettings.NONE);
     }
 
     @Test

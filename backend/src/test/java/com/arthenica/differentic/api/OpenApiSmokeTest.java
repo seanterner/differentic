@@ -6,8 +6,13 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import com.arthenica.differentic.upload.UploadErrorCode;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -47,17 +52,64 @@ class OpenApiSmokeTest {
     @Test
     void uploadTakesOneMultipartFile() {
         JsonNode upload = api.get("paths").get("/upload").get("post");
-        assertThat(names(upload.get("requestBody").get("content"))).containsExactly("multipart/form-data");
-        JsonNode form = upload.get("requestBody").get("content").get("multipart/form-data").get("schema");
+        JsonNode body = upload.get("requestBody");
+        assertThat(body.get("required")).as("requestBody.required").isNotNull();
+        assertThat(body.get("required").asBoolean()).isTrue();
+        assertThat(names(body.get("content"))).containsExactly("multipart/form-data");
+        JsonNode form = resolve(body.get("content").get("multipart/form-data").get("schema"));
+        assertThat(form.get("type").asString()).isEqualTo("object");
         assertThat(names(form.get("properties"))).containsExactly("file");
-        assertThat(form.get("properties").get("file").get("type").asString()).isEqualTo("string");
-        assertThat(form.get("properties").get("file").get("format").asString()).isEqualTo("binary");
+        assertThat(form.get("required")).as("multipart required list").isNotNull();
+        assertThat(texts(form.get("required"))).containsExactly("file");
+        JsonNode file = resolve(form.get("properties").get("file"));
+        assertThat(file.get("type").asString()).isEqualTo("string");
+        assertThat(file.get("format").asString()).isEqualTo("binary");
+        // The file is not also documented as a query or form parameter.
+        assertThat(upload.has("parameters")).isFalse();
 
+        assertThat(names(upload.get("responses"))).containsExactlyInAnyOrder("200", "400", "413", "415", "422");
+        assertThat(names(upload.get("responses").get("200").get("content"))).containsExactly("application/json");
         assertThat(ref(upload.get("responses").get("200").get("content").get("application/json")))
                 .isEqualTo(SCHEMAS + "UploadResponse");
-        assertThat(names(upload.get("responses"))).contains("200", "400", "413", "415", "422");
         assertThat(names(schema("UploadResponse").get("properties")))
                 .containsExactlyInAnyOrder("fileId", "fileName", "sectionCount", "warnings");
+    }
+
+    /** Each upload error status documents the flat runtime problem and exactly the codes it can carry. */
+    @Test
+    void uploadProblemsMirrorTheLiveErrors() {
+        JsonNode responses = api.get("paths").get("/upload").get("post").get("responses");
+        Map<String, Set<String>> documented = new TreeMap<>();
+        for (String status : List.of("400", "413", "415", "422")) {
+            JsonNode content = responses.get(status).get("content");
+            assertThat(names(content)).as(status).containsExactly("application/problem+json");
+            JsonNode problem = resolve(content.get("application/problem+json").get("schema"));
+            assertThat(problem.get("type").asString()).as(status).isEqualTo("object");
+            assertThat(names(problem.get("properties"))).as(status)
+                    .containsExactlyInAnyOrder("title", "status", "detail", "code");
+            assertThat(texts(problem.get("required"))).as(status)
+                    .containsExactlyInAnyOrder("title", "status", "detail", "code");
+            JsonNode properties = problem.get("properties");
+            assertThat(resolve(properties.get("title")).get("type").asString()).as(status).isEqualTo("string");
+            assertThat(resolve(properties.get("status")).get("type").asString()).as(status).isEqualTo("integer");
+            assertThat(resolve(properties.get("detail")).get("type").asString()).as(status).isEqualTo("string");
+            JsonNode code = resolve(properties.get("code"));
+            assertThat(code.get("type").asString()).as(status).isEqualTo("string");
+            documented.put(status, new TreeSet<>(texts(code.get("enum"))));
+        }
+
+        Map<String, Set<String>> expected = new TreeMap<>();
+        for (UploadErrorCode code : UploadErrorCode.values()) {
+            expected.computeIfAbsent(String.valueOf(code.status().value()), s -> new TreeSet<>()).add(code.name());
+        }
+        assertThat(expected).isEqualTo(Map.of(
+                "400", Set.of("MISSING_FILE", "MULTIPLE_FILES"),
+                "413", Set.of("FILE_TOO_LARGE"),
+                "415", Set.of("NOT_MULTIPART", "UNSUPPORTED_FORMAT"),
+                "422", Set.of("EMPTY_DOCUMENT", "MALFORMED_DOCUMENT")));
+        assertThat(documented).isEqualTo(expected);
+        // The framework ProblemDetail (with its type, instance, and properties bag) is not documented.
+        assertThat(api.get("components").get("schemas").has("ProblemDetail")).isFalse();
     }
 
     @Test
@@ -145,6 +197,17 @@ class OpenApiSmokeTest {
         JsonNode schema = api.get("components").get("schemas").get(name);
         assertThat(schema).as("schema %s", name).isNotNull();
         return schema;
+    }
+
+    /** Follows a local {@code $ref} to its component schema; any other node is returned as is. */
+    private JsonNode resolve(JsonNode node) {
+        assertThat(node).isNotNull();
+        if (!node.has("$ref")) {
+            return node;
+        }
+        String ref = node.get("$ref").asString();
+        assertThat(ref).startsWith(SCHEMAS);
+        return resolve(schema(ref.substring(SCHEMAS.length())));
     }
 
     private static String ref(JsonNode node) {

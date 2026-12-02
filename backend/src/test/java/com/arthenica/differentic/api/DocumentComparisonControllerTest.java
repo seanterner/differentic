@@ -158,7 +158,15 @@ class DocumentComparisonControllerTest {
                 content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON),
                 jsonPath("$.status").value(status),
                 jsonPath("$.code").value(code),
-                jsonPath("$.fileId").doesNotExist());
+                jsonPath("$.title").isString(),
+                jsonPath("$.detail").isString(),
+                jsonPath("$.fileId").doesNotExist(),
+                // The flat shape documented in OpenAPI: no framework type, instance, or properties bag.
+                result -> org.assertj.core.api.Assertions.assertThat(
+                                tools.jackson.databind.json.JsonMapper.builder().build()
+                                        .readTree(result.getResponse().getContentAsString())
+                                        .propertyNames())
+                        .containsExactlyInAnyOrder("title", "status", "detail", "code"));
         return result -> {
             for (org.springframework.test.web.servlet.ResultMatcher matcher : matchers) {
                 matcher.match(result);

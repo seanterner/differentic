@@ -249,6 +249,138 @@ class CompareIntegrationTest {
         assertThat(JSON.readTree(malformed.body()).get("code").asString()).isEqualTo("INVALID_REQUEST");
     }
 
+    /**
+     * Wrong JSON types are rejected as INVALID_REQUEST whether the IDs are uploaded or unavailable: the
+     * type check runs before any lookup, so no FILE_UNAVAILABLE, comparison ID, or trace event appears.
+     */
+    @Test
+    void wrongJsonTypesBeatAvailabilityAndLeaveNoTrace() throws Exception {
+        String oldId = upload(browser, "original.md", ORIGINAL);
+        String newId = upload(browser, "revised.md", REVISED);
+        String goneId = "BBBBBBBBBBBBBBBBBBBBBB";
+        long tracedBefore = comparisonTraceRecords();
+
+        List<String> bodies = new ArrayList<>();
+        for (String[] ids : List.of(new String[] {oldId, newId}, new String[] {goneId, goneId}, new String[] {oldId, goneId})) {
+            String pair = "\"oldFileId\":\"" + ids[0] + "\",\"newFileId\":\"" + ids[1] + "\"";
+            bodies.add("{\"oldFileId\":42,\"newFileId\":\"" + ids[1] + "\"}");
+            bodies.add("{\"oldFileId\":\"" + ids[0] + "\",\"newFileId\":true}");
+            for (String algorithm : List.of("1", "true", "false")) {
+                bodies.add("{" + pair + ",\"algorithm\":" + algorithm + "}");
+            }
+            for (String ignore : List.of("true", "0", "\"true\"")) {
+                bodies.add("{" + pair + ",\"ignore\":" + ignore + "}");
+            }
+            for (String flag : List.of("whitespace", "case", "punctuation", "numbering")) {
+                for (String value : List.of("\"true\"", "\"false\"", "1", "0")) {
+                    bodies.add("{" + pair + ",\"ignore\":{\"" + flag + "\":" + value + "}}");
+                }
+            }
+            // A wrong type beats an unsupported algorithm string too.
+            bodies.add("{" + pair + ",\"algorithm\":\"HISTOGRAM\",\"ignore\":{\"case\":\"true\"}}");
+        }
+
+        for (String body : bodies) {
+            HttpResponse<String> response = compare(browser, body);
+            assertThat(response.statusCode()).as(body).isEqualTo(400);
+            assertThat(response.headers().firstValue("Content-Type").orElseThrow()).as(body)
+                    .startsWith("application/problem+json");
+            JsonNode problem = JSON.readTree(response.body());
+            assertThat(problem.get("code").asString()).as(body).isEqualTo("INVALID_REQUEST");
+            assertThat(problem.has("comparisonId")).as(body).isFalse();
+            assertThat(problem.has("unavailable")).as(body).isFalse();
+        }
+        assertThat(comparisonTraceRecords()).isEqualTo(tracedBefore);
+
+        // The same IDs still compare once the types are right.
+        assertThat(compare(browser, request(oldId, newId, "MYERS", "")).statusCode()).isEqualTo(200);
+        assertThat(comparisonTraceRecords()).isGreaterThan(tracedBefore);
+    }
+
+    @Test
+    void effectiveSettingsAreEchoedForOmittedNullAndExplicitValues() throws Exception {
+        String oldId = upload(browser, "original.md", ORIGINAL);
+        String newId = upload(browser, "revised.md", REVISED);
+        String pair = "\"oldFileId\":\"" + oldId + "\",\"newFileId\":\"" + newId + "\"";
+
+        assertSettings(compare(browser, "{" + pair + "}"), "MYERS", false, false, false, false);
+        assertSettings(compare(browser, "{" + pair + ",\"algorithm\":null,\"ignore\":null}"), "MYERS", false, false, false, false);
+        assertSettings(compare(browser, "{" + pair + ",\"ignore\":{}}"), "MYERS", false, false, false, false);
+        assertSettings(
+                compare(browser, "{" + pair + ",\"algorithm\":\"LCS\",\"ignore\":{\"whitespace\":null,\"case\":true,"
+                        + "\"numbering\":false},\"unknown\":{\"nested\":1}}"),
+                "LCS", false, true, false, false);
+        assertSettings(
+                compare(browser, "{" + pair + ",\"algorithm\":\"MYERS\",\"ignore\":{\"whitespace\":true,\"case\":false,"
+                        + "\"punctuation\":true,\"numbering\":true,\"extra\":\"x\"}}"),
+                "MYERS", true, false, true, true);
+    }
+
+    @Test
+    void otherCompareFailuresAreUnchanged() throws Exception {
+        String oldId = upload(browser, "original.md", ORIGINAL);
+        String newId = upload(browser, "revised.md", REVISED);
+        long tracedBefore = comparisonTraceRecords();
+
+        HttpResponse<String> unsupported = compare(browser, request(oldId, newId, "HISTOGRAM", ""));
+        assertProblem(unsupported, 400, "UNSUPPORTED_ALGORITHM");
+        assertThat(JSON.readTree(unsupported.body()).get("detail").asString()).isEqualTo("algorithm must be MYERS or LCS");
+        assertProblem(compare(browser, request(oldId, newId, "lcs", "")), 400, "UNSUPPORTED_ALGORITHM");
+
+        HttpResponse<String> unavailable = compare(browser, request(oldId, "CCCCCCCCCCCCCCCCCCCCCC", "LCS", ""));
+        assertProblem(unavailable, 404, "FILE_UNAVAILABLE");
+        assertThat(list(JSON.readTree(unavailable.body()).get("unavailable"))).extracting(JsonNode::asString)
+                .containsExactly("newFileId");
+
+        HttpResponse<String> notJson = client(browser, HttpRequest.newBuilder(uri("/compare"))
+                .header("Content-Type", "text/plain")
+                .POST(HttpRequest.BodyPublishers.ofString(request(oldId, newId, "MYERS", "")))
+                .build());
+        assertProblem(notJson, 415, "NOT_JSON");
+
+        assertThat(comparisonTraceRecords()).isEqualTo(tracedBefore);
+    }
+
+    private static void assertProblem(HttpResponse<String> response, int status, String code) {
+        assertThat(response.statusCode()).isEqualTo(status);
+        assertThat(response.headers().firstValue("Content-Type").orElseThrow()).startsWith("application/problem+json");
+        JsonNode problem = JSON.readTree(response.body());
+        assertThat(problem.get("status").asInt()).isEqualTo(status);
+        assertThat(problem.get("code").asString()).isEqualTo(code);
+        assertThat(problem.has("comparisonId")).isFalse();
+        assertThat(problem.has("sections")).isFalse();
+    }
+
+    private static void assertSettings(
+            HttpResponse<String> response, String algorithm, boolean whitespace, boolean letterCase, boolean punctuation,
+            boolean numbering) {
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+        JsonNode body = JSON.readTree(response.body());
+        assertThat(body.get("algorithm").asString()).isEqualTo(algorithm);
+        JsonNode ignore = body.get("ignore");
+        assertThat(names(ignore)).containsExactlyInAnyOrder("whitespace", "case", "punctuation", "numbering");
+        assertThat(ignore.get("whitespace").isBoolean()).isTrue();
+        assertThat(ignore.get("whitespace").asBoolean()).isEqualTo(whitespace);
+        assertThat(ignore.get("case").asBoolean()).isEqualTo(letterCase);
+        assertThat(ignore.get("punctuation").asBoolean()).isEqualTo(punctuation);
+        assertThat(ignore.get("numbering").asBoolean()).isEqualTo(numbering);
+    }
+
+    private static List<String> names(JsonNode object) {
+        List<String> names = new ArrayList<>();
+        object.propertyNames().forEach(names::add);
+        return names;
+    }
+
+    private static HttpResponse<String> client(HttpClient client, HttpRequest request) throws IOException, InterruptedException {
+        return client.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    /** Raw trace records keyed by a comparison ID. Writes are synchronous, so the count is current. */
+    private long comparisonTraceRecords() throws IOException {
+        return traceRecords().stream().filter(r -> r.has("comparison_id")).count();
+    }
+
     private static String request(String oldId, String newId, String algorithm, String extra) {
         return "{\"oldFileId\":\"" + oldId + "\",\"newFileId\":\"" + newId + "\",\"algorithm\":\"" + algorithm + "\"" + extra + "}";
     }
